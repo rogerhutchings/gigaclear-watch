@@ -1,0 +1,8 @@
+[project]
+name = "gigaclear-watch"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["beautifulsoup4>=4.12","httpx[socks]>=0.28,<0.29"]
+
+[dependency-groups]
+dev = ["pytest>=8","ruff>=0.12"]
