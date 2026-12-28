@@ -1,0 +1,54 @@
+# List available recipes
+default:
+    @just --list
+
+# Synchronise dependencies from the lockfile
+install:
+    uv sync --frozen
+
+# Run one live collection
+collect:
+    uv run --frozen watch.py
+
+# Run the twice-daily collector
+watch:
+    uv run --frozen watch.py --twice-daily
+
+# Show counts from the latest local collection
+summary:
+    uv run --frozen watch.py --summary
+
+# Run the test suite
+test:
+    uv run --frozen pytest -q
+
+# Lint with Ruff
+lint:
+    uv run --frozen ruff check
+
+# Apply Ruff formatting
+format:
+    uv run --frozen ruff format
+
+# Check Ruff formatting
+format-check:
+    uv run --frozen ruff format --check
+
+# Lint, check formatting and run tests
+check: lint format-check test
+
+# Build the Docker Compose image
+build:
+    docker compose build
+
+# Start the Docker Compose service in the background
+up:
+    docker compose up -d
+
+# Stop the Docker Compose service and keep the archive volume
+down:
+    docker compose down
+
+# Follow the Docker Compose service logs
+logs:
+    docker compose logs -f collector

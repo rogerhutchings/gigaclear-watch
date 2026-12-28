@@ -4,32 +4,38 @@ Personal archive of Gigaclear residential terms. Includes a reference catalogue 
 
 ## One collection on a Mac
 
-From the extracted directory with uv installed, run
+From the extracted directory with `just` and `uv` installed, run
 
 ```sh
-uv run --frozen watch.py
+just          # List available recipes
+just install  # Synchronise dependencies from uv.lock
+just collect  # Run one live collection
+just summary  # Show the latest collection counts
 ```
 
-Open data/catalogue.csv to inspect the result. The first pass may take several minutes. Requests are sequential with at least one second between pages. To keep running in the foreground, use `uv run --frozen watch.py --twice-daily`. Use one collector per data directory.
+Open `data/catalogue.csv` to inspect the result. The first pass may take several minutes. Requests are sequential with at least one second between pages. Use `just watch` to keep running in the foreground, with a 12-hour wait after each pass. Use one collector per data directory.
+
+`just summary` reads `data/archive.sqlite3` and reports new, changed, unchanged and failed checks, including the two discovery sources. If a collection is in progress, the counts reflect the checks recorded so far in that pass. If there is no local archive or collection yet, the command reports that and exits successfully.
 
 ## Services Box
 
-Run from the extracted project with Docker Compose v2. No exposed ports, DNS entries, API keys or reverse proxy are needed. This starts a separate archive from the Mac's.
+Run from the extracted project with `just` and Docker Compose. No exposed ports, DNS entries, API keys or reverse proxy are needed. This starts a separate archive from the Mac's.
 
 ```sh
 docker compose config
-docker compose up --build -d
-docker compose logs -f collector
+just build
+just up
+just logs
 ```
 
 The first pass runs at startup. Subsequent passes start 12 hours after each pass finishes. A restart triggers a fresh pass. Logs show errors and disappeared links. To copy the latest catalogue and stop safely if needed
 
 ```sh
 docker compose cp collector:/data/catalogue.csv ./latest.csv
-docker compose stop collector
+just down
 ```
 
-The named archive volume holds /data/archive.sqlite3 and /data/catalogue.csv. Keep a stable Compose project name. Back up the volume with the collector stopped. Removing the volume destroys the history. The Compose configuration has not been run on Services Box.
+The named archive volume holds /data/archive.sqlite3 and /data/catalogue.csv. `just down` preserves this volume. Keep a stable Compose project name. Back up the volume with the collector stopped. Removing the volume destroys the history. The Compose configuration has not been run on Services Box.
 
 ## What is preserved
 
@@ -56,9 +62,11 @@ with sqlite3.connect("file:data/archive.sqlite3?mode=ro", uri=True) as db:
 ## Verification
 
 ```sh
-uv run --frozen pytest -q
-uv run --frozen ruff check watch.py test_watch.py
-uv run --frozen ruff format --check watch.py test_watch.py
+just check         # Run lint, format-check and test
+just lint          # Lint with Ruff
+just format-check  # Check Ruff formatting
+just test          # Run pytest
+just format        # Apply Ruff formatting
 ```
 
 The reference catalogue follows a replay of the same saved inputs, so unchanged is expected. Of 70 child pages, 28 appeared in both sources and 42 in the sitemap alone. The two seed rows are additional. Check timestamps refer to ingestion, not publication. A future parser should treat gift cards, sales channels, eligibility and list prices separately.

@@ -1,5 +1,7 @@
 import gzip
 import sqlite3
+import sys
+from contextlib import closing
 
 import httpx
 import pytest
@@ -75,3 +77,59 @@ def test_partial(tmp_path):
 def test_empty_index():
     with pytest.raises(ValueError):
         watch.parse(watch.INDEX, page())
+
+
+def test_summary_counts_latest_checks(tmp_path, capsys):
+    directory = tmp_path / "archive #1"
+    directory.mkdir()
+    archive = directory / "archive.sqlite3"
+    with closing(sqlite3.connect(archive)) as db, db:
+        watch.initialise(db)
+        db.executemany(
+            "INSERT INTO checks(url,source,status) VALUES(?,?,?)",
+            [
+                (watch.INDEX, "seed", "new"),
+                (watch.SITEMAP, "seed", "new"),
+                (URL, "sitemap", "new"),
+                (watch.INDEX + "/withdrawn", "sitemap", "new"),
+                (watch.INDEX, "seed", "error"),
+                (watch.SITEMAP, "seed", "changed"),
+                (URL, "sitemap", "unchanged"),
+                (watch.INDEX + "/august", "sitemap", "new"),
+                (watch.INDEX + "/september", "sitemap", "error"),
+            ],
+        )
+
+    before = archive.read_bytes()
+    watch.summary(directory)
+
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "New: 1",
+        "Changed: 1",
+        "Unchanged: 1",
+        "Failed: 2",
+    ]
+    assert archive.read_bytes() == before
+    assert list(directory.iterdir()) == [archive]
+
+
+def test_summary_missing_archive(tmp_path, monkeypatch, capsys):
+    directory = tmp_path / "missing"
+    monkeypatch.setattr(
+        sys, "argv", ["watch.py", "--data", str(directory), "--summary"]
+    )
+
+    assert watch.main() == 0
+    assert "No archive found" in capsys.readouterr().out
+    assert not directory.exists()
+
+
+@pytest.mark.parametrize("initialised", [False, True])
+def test_summary_empty_archive(tmp_path, capsys, initialised):
+    with closing(sqlite3.connect(tmp_path / "archive.sqlite3")) as db:
+        if initialised:
+            watch.initialise(db)
+
+    watch.summary(tmp_path)
+
+    assert "No collection checks recorded" in capsys.readouterr().out

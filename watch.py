@@ -7,6 +7,7 @@ import hashlib
 import re
 import sqlite3
 import time
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -185,13 +186,61 @@ def collect(db, directory, download):
     return int(bool(errors))
 
 
+def summary(directory):
+    archive = directory / "archive.sqlite3"
+    if not archive.is_file():
+        print(f"No archive found at {archive}")
+        return
+
+    with closing(
+        sqlite3.connect(f"{archive.resolve().as_uri()}?mode=ro", uri=True)
+    ) as db:
+        has_checks = db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='checks'"
+        ).fetchone()
+        counts = {}
+        if has_checks:
+            # Each collection checks the index first, even if that check fails.
+            counts = dict(
+                db.execute(
+                    """
+                    SELECT status, COUNT(*) FROM checks
+                    WHERE id >= (SELECT MAX(id) FROM checks WHERE url=? AND source='seed')
+                    GROUP BY status
+                    """,
+                    (INDEX,),
+                )
+            )
+
+    if not counts:
+        print(f"No collection checks recorded in {archive}")
+        return
+
+    print("Latest collection (including discovery sources)")
+    for status, label in (
+        ("new", "New"),
+        ("changed", "Changed"),
+        ("unchanged", "Unchanged"),
+        ("error", "Failed"),
+    ):
+        print(f"{label}: {counts.get(status, 0)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("data"))
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--twice-daily", action="store_true", help="Repeat every 12 hours"
     )
+    mode.add_argument(
+        "--summary", action="store_true", help="Show latest collection counts"
+    )
     args = parser.parse_args()
+    if args.summary:
+        summary(args.data)
+        return 0
+
     args.data.mkdir(parents=True, exist_ok=True)
     with (
         sqlite3.connect(args.data / "archive.sqlite3") as db,

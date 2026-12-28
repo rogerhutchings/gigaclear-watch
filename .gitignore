@@ -17,3 +17,5 @@ catalogue-*.csv
 # macOS
 .DS_Store
 !catalogue-2026-12-27.csv
+
+.vscode
