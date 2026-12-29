@@ -15,7 +15,7 @@ just summary  # Show the latest collection counts
 
 Open `data/catalogue.csv` to inspect the result. The first pass may take several minutes. Requests are sequential with at least one second between pages. Use `just watch` to keep running in the foreground, with a 12-hour wait after each pass. Use one collector per data directory.
 
-`just summary` reads `data/archive.sqlite3` and reports new, changed, unchanged and failed checks, including the two discovery sources. If a collection is in progress, the counts reflect the checks recorded so far in that pass. If there is no local archive or collection yet, the command reports that and exits successfully.
+`just summary` reads `data/archive.sqlite3` and reports new, changed, unchanged and failed checks, including the two discovery sources. When the pass has successful HTML structural observations, it also reports their total, how many had a comparable previous fingerprint, and how many established a baseline or followed a comparison gap. The summary counts HTML fingerprint changes and how many had an unchanged content digest. If a collection is in progress, the counts reflect the checks recorded so far in that pass. If there is no local archive or collection yet, the command reports that and exits successfully.
 
 ## Services Box
 
@@ -41,22 +41,52 @@ The named archive volume holds /data/archive.sqlite3 and /data/catalogue.csv. `j
 
 The monthly index and sitemap are the two discovery sources. Only direct HTTPS residential terms child pages with simple slugs on Gigaclear are eligible. No login, postcode lookup or redirects. A newly linked page can appear between runs and vanish before the next one. Unlisted offers, PDFs, nested URLs and client-rendered text may be missed.
 
-The versions table stores the first response body (gzip compressed) per URL and unique title/main-text combination. Discovery changes also count for the two seed pages. HTML-only changes are ignored. The checks table records each observation including reversions and failures. A bad response cannot replace the last saved version. Previously discovered pages remain in the catalogue with their last check date even after disappearing. One-shot mode exits 1 for partial collection failure. Continuous mode logs errors and retries next cycle. There are no push alerts yet.
+The `versions` table stores the first response body (gzip compressed) per URL and content digest. The digest uses the title and normalised main text, plus the sorted discovery targets for the two seed pages. The `checks` table records each observation, including reversions and failures. The catalogue reports these content versions and statuses. Previously discovered pages remain in the catalogue with their last check date even after disappearing. One-shot mode exits 1 for partial collection failure. Continuous mode logs errors and retries next cycle. There are no push alerts yet.
 
-Inspect a captured version locally from the project root with Python 3
+### Structural snapshots
+
+HTML also has a versioned structural fingerprint. Version 1 hashes the normalised title and an ordered representation of the first `<main>`. It keeps text in context with headings, sections, paragraphs, explicit line breaks, preformatted text, nested lists, table rows and cells, spans, and link positions. It tracks element IDs and named anchors as potential fragment targets. Link destinations are resolved against the document URL and any HTML base URL, retaining destination queries and fragments. The model ignores comments, scripts, styles, templates, presentation and tracking attributes, transparent wrappers, and inconsequential whitespace. Its scope is the server-supplied HTML. JavaScript-rendered content, CSS layout, and redirect equivalence fall outside that scope. The XML sitemap continues to use XML parsing and the content digest.
+
+`structural_snapshots` stores one representative original response per URL, fingerprint version, and fingerprint. A snapshot references a `versions` body when its raw hash matches. Otherwise it stores a supplemental gzip body. Equivalent observations reuse the same snapshot, and a reversion points back to its earlier snapshot. `structural_checks` links each successful HTML observation to its snapshot. Its `changed` field compares the fingerprint with that of the immediately preceding successful check. A `NULL` value marks a baseline or a gap in comparable history. Failed downloads and rejected documents create an error check without a snapshot.
+
+Collection appends `HTML fingerprint changed` to its log line when the fingerprint changes. The summary's `HTML fingerprint changes` count includes text changes because the fingerprint tracks text in context. `Structural-only changes` counts the subset whose existing content status is `unchanged`. Catalogue columns, digests, and version counts retain their existing meanings.
+
+On first collection after an upgrade, the archive builds structural baselines from saved HTML bodies and reuses their compressed data. A legacy check is linked only when its URL, digest, and timestamp identify the check that saved the body. Earlier unchanged checks and reversions whose bodies were discarded cannot recover their structural history. If the last successful check has no comparable fingerprint, the next successful HTML check establishes a fresh comparison point. A fingerprint algorithm upgrade also establishes a new comparison point. The collector enables SQLite foreign key enforcement on its writable connection before migration or collection transactions.
+
+### Reading evidence
+
+`read_content_version(db, url, digest)` returns the original response saved for that specific content version. `read_structural_snapshot(db, snapshot_id)` returns the representative original response for that fingerprint. Several content digests can share a structural snapshot, and several structural snapshots can occur under one content digest. A structural result's `version_digest` identifies the content version whose body it reuses. Supplemental bodies have `version_digest=None`. The timestamp belongs to the saved evidence and can predate observations that share it. An observation's link to a snapshot does not establish that its exact response bytes were retained.
+
+Both readers verify the decompressed body against its recorded raw SHA-256, return `None` for an absent record, and raise `EvidenceError` when an existing record's body is missing or fails verification. The content reader also works with pre-migration archives.
+
+After migration, this example selects a content version and the most recently observed structural snapshot for the July 2026 page in a read-only connection.
 
 ```python
-import gzip
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
-with sqlite3.connect("file:data/archive.sqlite3?mode=ro", uri=True) as db:
+from watch import INDEX, read_content_version, read_structural_snapshot
+
+url = INDEX + "/terms-and-conditions-july-2026"
+with closing(sqlite3.connect("file:data/archive.sqlite3?mode=ro", uri=True)) as db:
     row = db.execute(
-        "SELECT raw_gzip FROM versions WHERE url LIKE ? ORDER BY captured DESC LIMIT 1",
-        ("%/terms-and-conditions-july-2026",),
+        "SELECT digest FROM versions WHERE url=? ORDER BY captured DESC LIMIT 1", (url,)
     ).fetchone()
     if row:
-        Path("july-2026.html").write_bytes(gzip.decompress(row[0]))
+        version = read_content_version(db, url, row[0])
+        Path("july-2026-content.html").write_bytes(version.body)
+
+    row = db.execute(
+        """
+        SELECT sc.snapshot_id FROM checks c JOIN structural_checks sc ON sc.check_id=c.id
+        WHERE c.url=? ORDER BY c.id DESC LIMIT 1
+        """,
+        (url,),
+    ).fetchone()
+    if row:
+        snapshot = read_structural_snapshot(db, row[0])
+        Path("july-2026-structure.html").write_bytes(snapshot.body)
 ```
 
 ## Verification
