@@ -15,7 +15,7 @@ just summary  # Show the latest collection counts
 
 Open `data/catalogue.csv` to inspect the result. The first pass may take several minutes. Requests are sequential with at least one second between pages. Use `just watch` to keep running in the foreground, with a 12-hour wait after each pass. Use one collector per data directory.
 
-`just summary` reads `data/archive.sqlite3` and reports new, changed, unchanged and failed checks, including the two discovery sources. When the pass has successful HTML structural observations, it also reports their total, how many had a comparable previous fingerprint, and how many established a baseline or followed a comparison gap. The summary counts HTML fingerprint changes and how many had an unchanged content digest. If a collection is in progress, the counts reflect the checks recorded so far in that pass. If there is no local archive or collection yet, the command reports that and exits successfully.
+`just summary` reads `data/archive.sqlite3` and reports new, changed, unchanged and failed checks, including the two discovery sources. When the pass has successful HTML structural observations, it also reports their total, how many had a comparable previous fingerprint, and how many established a baseline or followed a comparison gap. The summary counts HTML fingerprint changes and how many had an unchanged content digest. For passes with extended checks it also reports current and historical requests and historical targets marked unavailable. If a collection is in progress, the counts reflect the checks recorded so far in that pass. If there is no local archive or collection yet, the command reports that and exits successfully.
 
 ## Services Box
 
@@ -37,9 +37,35 @@ just down
 
 The named archive volume holds /data/archive.sqlite3 and /data/catalogue.csv. `just down` preserves this volume. Keep a stable Compose project name. Back up the volume with the collector stopped. Removing the volume destroys the history. The Compose configuration has not been run on Services Box.
 
+## Document discovery
+
+The residential index and XML sitemap seed each pass. The collector checks direct residential terms children, then reads the main-content links of each direct child whose response passes validation, including unchanged responses. It resolves relative links against the referring URL and uses the first `<base href>` if it is a valid base. It follows at most one hop from a direct child. Requests reached only through extended discovery end traversal.
+
+Automatic requests use HTTPS on `gigaclear.com` or `www.gigaclear.com`. The existing single-slug residential terms rule also applies to extended targets. Five exact additional paths qualify from the seeds or eligible child pages:
+
+- `/legal/terms-and-conditions-for-residential-customers`
+- `/legal/terms-and-conditions-for-residential-customers/smart-wifi-service-terms-and-conditions`
+- `/help-support/in-contract-offer`
+- `/legal/early-termination-charges`
+- `/legal/charges-guide`
+
+The collector requests each canonical URL once per pass. A shared limit of ten additional URLs covers the five paths and all second-hop or historical-only requests. Extended targets join the back of a persistent queue, ordered by URL when they join in the same pass. A recorded attempt moves a still-eligible target to the back. Deferred targets keep their place across restarts. As passes continue, a continuously eligible target gets a turn even when new targets arrive on every pass. The log reports checks and deferrals. Disappearance notices refer to prior direct listings and are emitted when both seeds succeeded. Seed content digests still use the original discovery rules.
+
+`discovery_queue` stores one entry per eligible extended target at scheduling time. Recorded checks supply the attempt order, so the queue needs no separate attempt history. Direct targets and settled historical-only targets leave the queue when it is next scheduled. A renewed current link lets a removed target rejoin at the back. On upgrade, eligible targets enter the new queue together.
+
+### Provenance and historical candidates
+
+`discovery_links` records the referring URL, original `href` or sitemap `<loc>`, resolved destination, eligible canonical fetch URL, link text, source, and depth. It retains excluded and external references as evidence. An empty resolved destination marks an unresolvable URL. Identical source references share one row. The row can point to verified archive evidence by version digest or snapshot ID. `last_live_check_id` identifies the most recent live check that observed it. A reference is current for a pass when that check belongs to the pass, which starts with the index check. Older and archive-only references provide historical evidence. A source failure leaves its earlier references in the archive without making them current.
+
+Historical discovery scans saved seed bodies and residential child bodies captured during a direct check, including supplemental structural snapshots. It uses the verified readers below and records each processed evidence item or evidence gap in `discovery_scans`. It reuses version bodies represented by linked snapshots and skips already scanned evidence. Historical links are attributed to the retained body. A live link can carry an observation ID even when that observation's exact response was discarded by the archive's deduplication. Pages without a saved response supply no historical links.
+
+### Request outcomes
+
+Extended requests use the same sequential pacing, timeout, and retries as direct requests. Transport failures and 5xx responses get up to three attempts with backoff. A historical-only target with a successful capture, a recorded 404 or 410, or a recorded redirect leaves the historical queue without a periodic retry. A current reference admits it again. Historical-only 404 and 410 checks have status `unavailable` and do not fail the pass. Other errors count as failures and remain eligible on later passes unless already settled. `http_outcomes` records HTTP error and redirect status codes and any `Location` header. Redirects end at the original request. Failed checks preserve previous captures.
+
 ## What is preserved
 
-The monthly index and sitemap are the two discovery sources. Only direct HTTPS residential terms child pages with simple slugs on Gigaclear are eligible. No login, postcode lookup or redirects. A newly linked page can appear between runs and vanish before the next one. Unlisted offers, PDFs, nested URLs and client-rendered text may be missed.
+A newly linked page can appear between runs and vanish before the next one. Collection depends on retained or currently served links. Unlisted offers, PDFs, and client-rendered links can fall outside that coverage.
 
 The `versions` table stores the first response body (gzip compressed) per URL and content digest. The digest uses the title and normalised main text, plus the sorted discovery targets for the two seed pages. The `checks` table records each observation, including reversions and failures. The catalogue reports these content versions and statuses. Previously discovered pages remain in the catalogue with their last check date even after disappearing. One-shot mode exits 1 for partial collection failure. Continuous mode logs errors and retries next cycle. There are no push alerts yet.
 

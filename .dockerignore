@@ -1,5 +1,6 @@
 *
 !watch.py
+!discovery.py
 !uv.lock
 !pyproject.toml
 !Dockerfile

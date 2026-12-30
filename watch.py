@@ -5,7 +5,6 @@ import csv
 import gzip
 import hashlib
 import json
-import re
 import sqlite3
 import time
 import zlib
@@ -13,15 +12,16 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 from xml.etree import ElementTree
 
 import httpx
 from bs4 import BeautifulSoup, NavigableString, Tag
 
-ORIGIN = "https://www.gigaclear.com"
-INDEX = ORIGIN + "/residential-terms-conditions"
-SITEMAP = ORIGIN + "/sitemap"
+import discovery
+from discovery import INDEX, SITEMAP, canonical
+
+ORIGIN = discovery.ORIGIN
 SOURCES = (INDEX, SITEMAP)
 STRUCTURAL_VERSION = 1
 STRUCTURAL_TAGS = frozenset(
@@ -106,19 +106,6 @@ class EvidenceError(ValueError):
     """The archive has an evidence record whose body cannot be verified."""
 
 
-def canonical(link):
-    parts = urlsplit(urljoin(INDEX, link))
-    if parts.scheme != "https" or parts.netloc not in {
-        "gigaclear.com",
-        "www.gigaclear.com",
-    }:
-        return None
-    path = parts.path.rstrip("/")
-    if re.fullmatch(r"/residential-terms-conditions/[a-zA-Z0-9_-]+", path):
-        return ORIGIN + path
-    return None
-
-
 def resolve_href(base_url, href):
     href = href.strip()
     try:
@@ -196,14 +183,18 @@ def parse(url, body):
 
 
 def parse_document(url, body):
+    return parsed_response(url, body)[:4]
+
+
+def parsed_response(url, body):
     fingerprint = None
     if url == SITEMAP:
-        root = ElementTree.fromstring(body)
-        candidates = [node.text for node in root.findall(".//{*}loc") if node.text]
+        tree = ElementTree.fromstring(body)
+        candidates = [node.text for node in tree.findall(".//{*}loc") if node.text]
         title = "Sitemap"
         content = ""
     else:
-        page = BeautifulSoup(body, "html.parser", from_encoding="utf-8")
+        page = tree = BeautifulSoup(body, "html.parser", from_encoding="utf-8")
         if not page.main or not page.title:
             raise ValueError("Missing main content or title")
         title = " ".join(page.title.stripped_strings)
@@ -221,14 +212,14 @@ def parse_document(url, body):
         if not links:
             raise ValueError("No residential terms discovered")
         content += "\n" + "\n".join(sorted(links))
-    return title, content, links, fingerprint
+    return title, content, links, fingerprint, tree
 
 
 def fetch(client, url):
     for attempt in range(3):
         time.sleep(1)
         try:
-            response = client.get(url)
+            response = client.get(url, follow_redirects=False)
             response.raise_for_status()
             return response.content
         except httpx.HTTPStatusError as error:
@@ -303,6 +294,7 @@ def initialise(db):
             """)
         if migrating:
             backfill_structures(db)
+        discovery.initialise(db)
 
 
 def save_snapshot(db, url, fingerprint, captured, raw_sha256, digest, body):
@@ -351,7 +343,13 @@ def backfill_structures(db):
         """,
         (SITEMAP,),
     ):
-        body = gzip.decompress(raw_gzip)
+        try:
+            body = verified_body(
+                raw_gzip, raw_sha256, f"content version {digest} of {url}"
+            )
+        except EvidenceError:
+            # The discovery scan will record the evidence gap without using this body.
+            continue
         page = BeautifulSoup(body, "html.parser", from_encoding="utf-8")
         if page.main is None:
             continue
@@ -366,19 +364,27 @@ def backfill_structures(db):
             )
 
 
-def check(db, url, source, download):
+def check(db, url, source, download, *, discover=False, historical=False):
     enforce_foreign_keys(db)
     try:
         body = download(url)
-        title, content, links, fingerprint = parse_document(url, body)
+        title, content, links, fingerprint, tree = parsed_response(url, body)
     except (httpx.HTTPError, ValueError, ElementTree.ParseError) as error:
+        response = error.response if isinstance(error, httpx.HTTPStatusError) else None
+        code = response.status_code if response is not None else None
+        status = "unavailable" if historical and code in (404, 410) else "error"
         with db:
-            db.execute(
-                "INSERT INTO checks(checked,url,source,status,error) VALUES(?,?,?,'error',?)",
-                (datetime.now(UTC).isoformat(), url, source, str(error)),
-            )
-        print("ERROR", url, error, flush=True)
-        return "error", set()
+            check_id = db.execute(
+                "INSERT INTO checks(checked,url,source,status,error) VALUES(?,?,?,?,?)",
+                (datetime.now(UTC).isoformat(), url, source, status, str(error)),
+            ).lastrowid
+            if code is not None:
+                db.execute(
+                    "INSERT INTO http_outcomes VALUES(?,?,?)",
+                    (check_id, code, response.headers.get("location")),
+                )
+        print(status.upper(), url, error, flush=True)
+        return status, set()
     digest = hashlib.sha256((title + "\n" + content).encode()).hexdigest()
     raw_sha256 = hashlib.sha256(body).hexdigest()
     with db:
@@ -428,6 +434,10 @@ def check(db, url, source, download):
             db.execute(
                 "INSERT INTO structural_checks(check_id,snapshot_id,changed) VALUES(?,?,?)",
                 (check_id, snapshot, structural_change),
+            )
+        if discover:
+            discovery.record(
+                db, url, discovery.references(url, tree), check_id=check_id
             )
     suffix = " (HTML fingerprint changed)" if structural_change else ""
     print(f"{status} {url}{suffix}", flush=True)
@@ -493,6 +503,31 @@ def read_structural_snapshot(db, snapshot_id) -> StructuralEvidence | None:
     )
 
 
+def backfill_discovery(db):
+    for url, kind, key in discovery.unscanned(db):
+        if url not in SOURCES and canonical(url) != url:
+            continue
+        try:
+            if kind == "version":
+                evidence = read_content_version(db, url, key)
+                provenance = {"version_digest": key}
+            else:
+                evidence = read_structural_snapshot(db, int(key))
+                provenance = {"snapshot_id": int(key)}
+            if evidence is None:
+                raise EvidenceError("No retained evidence record")
+            tree = parsed_response(url, evidence.body)[4]
+            links = discovery.references(url, tree)
+        except (ValueError, ElementTree.ParseError) as error:
+            with db:
+                discovery.mark_scan(db, url, kind, key, str(error))
+            print("Skipped historical discovery", url, error, flush=True)
+        else:
+            with db:
+                discovery.record(db, url, links, **provenance)
+                discovery.mark_scan(db, url, kind, key)
+
+
 def export(db, directory):
     temporary = directory / "catalogue.tmp"
     with temporary.open("w", encoding="utf-8", newline="") as stream:
@@ -523,24 +558,48 @@ def export(db, directory):
 
 def collect(db, directory, download):
     initialise(db)
-    found = {}
+    backfill_discovery(db)
+    first_check = db.execute("SELECT COALESCE(MAX(id),0)+1 FROM checks").fetchone()[0]
     errors = 0
-    for url, label in zip(SOURCES, ("index", "sitemap"), strict=True):
-        status, links = check(db, url, "seed", download)
+    for url in SOURCES:
+        status, _ = check(db, url, "seed", download, discover=True)
         errors += status == "error"
-        for link in links:
-            found.setdefault(link, []).append(label)
-    previous = {
-        row[0]
-        for row in db.execute("SELECT DISTINCT url FROM checks WHERE source!='seed'")
-    }
-    for missing in sorted(previous - found.keys()):
-        print("No longer listed in available sources", missing)
+    found = discovery.direct_targets(db, first_check)
+    if not errors:
+        previous = {
+            row[0]
+            for row in db.execute(
+                """
+                SELECT DISTINCT url FROM checks
+                WHERE source IN ('index','sitemap','index+sitemap') AND id<?
+                """,
+                (first_check,),
+            )
+        }
+        for missing in sorted(previous - found.keys()):
+            print("No longer listed by index or sitemap", missing)
     for url, labels in sorted(found.items()):
-        status, _ = check(db, url, "+".join(labels), download)
+        status, _ = check(db, url, "+".join(labels), download, discover=True)
         errors += status == "error"
+    extended = discovery.extended_targets(db, first_check, found)
+    attempted = extended[: discovery.LIMIT]
+    unavailable = 0
+    for url, current in attempted:
+        source = "extended-current" if current else "extended-history"
+        status, _ = check(db, url, source, download, historical=not current)
+        errors += status == "error"
+        unavailable += status == "unavailable"
     export(db, directory)
-    print(f"{len(found)} linked documents, {errors} errors including discovery sources")
+    print(
+        f"{len(found)} direct documents, {errors} errors including discovery sources",
+        flush=True,
+    )
+    if extended:
+        print(
+            f"Extended discovery: {len(attempted)} checked, "
+            f"{len(extended) - len(attempted)} deferred, {unavailable} historical unavailable",
+            flush=True,
+        )
     return int(bool(errors))
 
 
@@ -551,6 +610,7 @@ def summary(directory):
         return
 
     structure_counts = None
+    extended_counts = None
     with closing(
         sqlite3.connect(f"{archive.resolve().as_uri()}?mode=ro", uri=True)
     ) as db:
@@ -566,6 +626,15 @@ def summary(directory):
                     (first_check,),
                 )
             )
+            extended_counts = db.execute(
+                """
+                SELECT COUNT(*) FILTER (WHERE source='extended-current'),
+                    COUNT(*) FILTER (WHERE source='extended-history'),
+                    COUNT(*) FILTER (WHERE status='unavailable')
+                FROM checks WHERE id>=? AND source IN ('extended-current','extended-history')
+                """,
+                (first_check,),
+            ).fetchone()
             if has_table(db, "structural_checks"):
                 structure_counts = db.execute(
                     """
@@ -597,6 +666,10 @@ def summary(directory):
         print(f"Baselines or comparison gaps: {baselines}")
         print(f"HTML fingerprint changes: {changed}")
         print(f"Structural-only changes: {structural_only}")
+    if extended_counts and any(extended_counts):
+        current, historical, unavailable = extended_counts
+        print(f"Extended discovery checks: {current} current, {historical} historical")
+        print(f"Historical targets unavailable: {unavailable}")
 
 
 def main():
