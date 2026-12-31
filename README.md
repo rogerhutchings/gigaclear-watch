@@ -127,3 +127,52 @@ just format        # Apply Ruff formatting
 ```
 
 The reference catalogue follows a replay of the same saved inputs, so unchanged is expected. Of 70 child pages, 28 appeared in both sources and 42 in the sitemap alone. The two seed rows are additional. Check timestamps refer to ingestion, not publication. A future parser should treat gift cards, sales channels, eligibility and list prices separately.
+
+## Offline evidence analysis
+
+The collector remains responsible for discovery and capture. Offline analysis lives in `gigaclear_watch.analysis` and reads the archive through a read-only SQLite connection. It does not make network requests or modify the archive. Analysis is an inventory and verification foundation; it does not classify documents or extract offers, pricing, contract terms, or eligibility.
+
+Run a full analysis rebuild and inspect its summary with:
+
+```sh
+just analyse
+just analysis-summary
+```
+
+The defaults are `data/archive.sqlite3` and `data/analysis.sqlite3`. The CLI accepts `--archive PATH` and `--output PATH` to select other files. Running analysis always performs a full rebuild, so rerunning `just analyse` is the explicit rebuild operation. The summary command opens only the existing analysis database in read-only mode.
+
+The analysis database contains:
+
+- `analysis_runs`: source-state identity, implementation and schema versions, execution time, duration, and inventory metrics.
+- `documents`: source URLs with stable URL-based keys and run/source-state provenance.
+- `document_versions`: each retained URL and content digest.
+- `structural_snapshots`: each URL, fingerprint version and fingerprint, with the source `version_digest` relationship when present.
+- `evidence`: one reference for every content version or structural snapshot, including raw SHA-256, source capture time, and verification result. Response bodies are not copied.
+- `evidence_observations`: source check IDs and observation times associated with each valid retained evidence record. Each source check ID is paired with its source archive state identity.
+- `classifications` and `classification_evidence`: empty foundations for future labels and cited evidence.
+- `review_issues`: missing or corrupt bodies and observations that refer to absent retained evidence.
+
+Content-version evidence and structural-snapshot evidence remain separate. A content version points to the original response saved for that digest. A structural snapshot points to its representative response, which can reuse a content-version body or have its own supplemental body. The rebuild inventories those source records independently; it does not make every version/snapshot combination. Reversions remain observations associated with the earlier digest or fingerprint. XML sitemap evidence is inventoried as a content version and is not assigned a structural fingerprint. Archives predating structural snapshots are supported.
+
+Each analysis run records a source archive state ID: a SHA-256 over the source SQLite schema and logical table rows read inside one consistent transaction. That ID changes when the archive state changes and scopes its archive-local observation IDs. It is not part of document or evidence keys.
+
+Document keys use a versioned document namespace and the archived source URL, so the key stays stable as the archive grows. Content evidence keys use their own namespace and include the source URL, content digest, recorded raw SHA-256, and a deterministic raw-body identity. Structural evidence keys use a separate namespace and include the source URL, fingerprint algorithm version, structural fingerprint, recorded raw SHA-256, and raw-body identity. The body identity is computed from decompressed retained bytes; if those bytes cannot be decompressed, a stable hash of the stored payload distinguishes them. Missing bodies use the remaining source metadata as a deterministic unavailable-evidence identity. Database-local IDs and capture timestamps are not sole identity inputs. Different response bodies stay distinct even if they have the same normalized digest or structural fingerprint. The separate namespaces keep content and structural evidence distinct when they share a body. Identical retained evidence can therefore keep the same keys across compatible archive copies, archive growth, and successive collections, while the run's source-state ID changes.
+
+Malformed URLs, digests, fingerprints, algorithm versions, raw hashes, or capture timestamps produce corrupt evidence records and review issues; their bodies are not marked verified. For syntactically valid content digests, analysis also recomputes the existing digest from the verified body. For the current structural fingerprint version it recomputes and compares the fingerprint. A structural observation is associated with a snapshot only when both records exist, their URLs match, and the source check succeeded with a content digest. Missing checks or snapshots, URL mismatches, and failed checks become review issues and do not create evidence-observation links. The content digest is not compared with the snapshot's `version_digest`, because one structural fingerprint can validly represent observations with different content digests. Source check IDs are stored only alongside the source archive state ID that scopes them. Capture timestamps remain archive provenance, not publication dates or promotion validity periods.
+
+The summary metrics mean:
+
+- **Source URLs**: distinct non-null URLs in checks, retained versions, and structural snapshots.
+- **Retained content versions** and **structural snapshots**: source archive records, including records whose body is missing or corrupt.
+- **Distinct retained response bodies**: unique raw SHA-256 values among successfully verified evidence records. Reused bodies count once.
+- **Verified evidence records**: content-version and structural-snapshot records whose retained bytes passed the existing raw SHA-256 verification reader.
+- **Missing evidence records**: source records whose body is absent.
+- **Corrupt evidence records**: source records whose body cannot be decompressed or does not match its recorded SHA-256, including inconsistent referenced-body metadata.
+- **Review issues**: missing/corrupt evidence, observations that reference missing retained evidence, and structural links with a missing check/snapshot, different check and snapshot URLs, or unsuccessful checks.
+- **Processing duration**: time spent reading/verifying source records and populating the derived database, in milliseconds. It excludes final validation and publication, and can differ between otherwise identical runs.
+
+A rebuild writes a temporary SQLite database in the destination directory, enables foreign keys, and checks SQLite integrity and foreign-key integrity before publication. The analysis schema and implementation versions are recorded with every run. The schema version was incremented for the stable-key and scoped-observation contract; old derived databases are rebuilt in full without migration. It atomically replaces only a recognized Gigaclear Watch analysis database. Missing or corrupt evidence and invalid structural-observation relationships are recorded in `review_issues`; invalid evidence-observation associations are omitted while valid evidence remains available. The completed database is published and the command exits with status 2. A complete rebuild exits 0. Invalid sources, unsafe paths, or failed validation exit 1 and preserve the previous analysis database. A valid archive with the required schema and no rows produces an empty analysis database. A missing archive or a database without the archive schema is an error.
+
+The source and output cannot resolve to the same file, including symlink and hard-link aliases. An existing unrelated file or SQLite database is never overwritten. Existing SQLite sidecars on the destination prevent publication so SQLite cannot combine an old sidecar with the replacement. No unique manual corrections belong in this disposable database; future reviewed corrections must be stored separately before they are introduced.
+
+This milestone does not provide classification rules, excerpts selected from documents, manual corrections, pricing or eligibility extraction, or incremental rebuilds. The analysis database can be deleted and recreated from the archive at any time.

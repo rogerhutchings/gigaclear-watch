@@ -2,6 +2,8 @@
 !watch.py
 !gigaclear_watch/
 !gigaclear_watch/*.py
+!gigaclear_watch/analysis/
+!gigaclear_watch/analysis/*.py
 !uv.lock
 !pyproject.toml
 !Dockerfile

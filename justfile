@@ -18,6 +18,14 @@ watch:
 summary:
     uv run --frozen python -m gigaclear_watch.cli --summary
 
+# Rebuild the offline evidence analysis database
+analyse:
+    uv run --frozen python -m gigaclear_watch.analysis
+
+# Show the latest offline analysis summary
+analysis-summary:
+    uv run --frozen python -m gigaclear_watch.analysis --summary
+
 # Run the test suite
 test:
     uv run --frozen pytest -q
