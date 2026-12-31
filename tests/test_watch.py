@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 import watch
+from gigaclear_watch import parsing
 
 URL = watch.INDEX + "/july"
 PAGE_PREFIX = "Terms " * 24
@@ -254,7 +255,7 @@ def test_base_url_changes_link_destination(archive):
 def test_new_fingerprint_algorithm_has_its_own_baseline(archive, monkeypatch):
     body = document('<a href="/first">Voucher</a>')
     assert observe(archive, body) == "new"
-    monkeypatch.setattr(watch, "STRUCTURAL_VERSION", watch.STRUCTURAL_VERSION + 1)
+    monkeypatch.setattr(parsing, "STRUCTURAL_VERSION", parsing.STRUCTURAL_VERSION + 1)
     assert observe(archive, body) == "unchanged"
     assert observe(archive, body) == "unchanged"
     results = observations(archive)
@@ -320,7 +321,7 @@ def test_sitemap_does_not_use_html_parser(archive, monkeypatch):
     def fail(*args, **kwargs):
         raise AssertionError("sitemap parsed as HTML")
 
-    monkeypatch.setattr(watch, "BeautifulSoup", fail)
+    monkeypatch.setattr(parsing, "BeautifulSoup", fail)
     sitemap = f"<urlset><url><loc>{URL}</loc></url></urlset>".encode()
     assert watch.check(archive, watch.SITEMAP, "seed", lambda _: sitemap) == (
         "new",
@@ -540,7 +541,7 @@ def test_summary_comparability_across_collections(
                 )
         elif scenario == "fingerprint upgrade":
             monkeypatch.setattr(
-                watch, "STRUCTURAL_VERSION", watch.STRUCTURAL_VERSION + 1
+                parsing, "STRUCTURAL_VERSION", parsing.STRUCTURAL_VERSION + 1
             )
         responses[URL] = page(25)
         assert watch.collect(db, tmp_path, responses.__getitem__) == 0

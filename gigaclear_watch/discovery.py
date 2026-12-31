@@ -6,6 +6,7 @@ from urllib.parse import urljoin, urlsplit
 ORIGIN = "https://www.gigaclear.com"
 INDEX = ORIGIN + "/residential-terms-conditions"
 SITEMAP = ORIGIN + "/sitemap"
+SOURCES = (INDEX, SITEMAP)
 HOSTS = {"gigaclear.com", "www.gigaclear.com"}
 ADDITIONAL_PATHS = frozenset(
     {

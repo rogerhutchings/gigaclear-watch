@@ -4,8 +4,8 @@ from contextlib import closing
 import httpx
 import pytest
 
-import discovery
 import watch
+from gigaclear_watch import collector, discovery
 
 CAMPAIGN = watch.INDEX + "/terms-and-conditions-october-2026"
 VOUCHER = watch.INDEX + "/voucher-october26"
@@ -381,8 +381,8 @@ def test_historical_supplemental_evidence_and_idempotence(db, tmp_path, monkeypa
     def unexpected(*args):
         pytest.fail("Evidence was read a second time")
 
-    monkeypatch.setattr(watch, "read_content_version", unexpected)
-    monkeypatch.setattr(watch, "read_structural_snapshot", unexpected)
+    monkeypatch.setattr(collector, "read_content_version", unexpected)
+    monkeypatch.setattr(collector, "read_structural_snapshot", unexpected)
     watch.initialise(db)
     watch.backfill_discovery(db)
     assert (
@@ -504,7 +504,7 @@ def test_redirect_status_and_location_without_following(
             return httpx.Response(302, headers={"Location": target})
         return httpx.Response(200, content=responses[url])
 
-    monkeypatch.setattr(watch.time, "sleep", lambda _: None)
+    monkeypatch.setattr(collector.time, "sleep", lambda _: None)
     with httpx.Client(
         transport=httpx.MockTransport(handler), follow_redirects=True
     ) as client:

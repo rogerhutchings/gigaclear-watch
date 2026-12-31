@@ -8,15 +8,15 @@ install:
 
 # Run one live collection
 collect:
-    uv run --frozen watch.py
+    uv run --frozen python -m gigaclear_watch.cli
 
 # Run the twice-daily collector
 watch:
-    uv run --frozen watch.py --twice-daily
+    uv run --frozen python -m gigaclear_watch.cli --twice-daily
 
 # Show counts from the latest local collection
 summary:
-    uv run --frozen watch.py --summary
+    uv run --frozen python -m gigaclear_watch.cli --summary
 
 # Run the test suite
 test:

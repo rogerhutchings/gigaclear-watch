@@ -6,3 +6,7 @@ dependencies = ["beautifulsoup4>=4.12","httpx[socks]>=0.28,<0.29"]
 
 [dependency-groups]
 dev = ["pytest>=8","ruff>=0.12"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

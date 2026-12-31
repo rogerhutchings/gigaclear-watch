@@ -92,7 +92,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from watch import INDEX, read_content_version, read_structural_snapshot
+from gigaclear_watch.discovery import INDEX
+from gigaclear_watch.evidence import read_content_version, read_structural_snapshot
 
 url = INDEX + "/terms-and-conditions-july-2026"
 with closing(sqlite3.connect("file:data/archive.sqlite3?mode=ro", uri=True)) as db:

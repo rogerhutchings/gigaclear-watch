@@ -1,6 +1,7 @@
 *
 !watch.py
-!discovery.py
+!gigaclear_watch/
+!gigaclear_watch/*.py
 !uv.lock
 !pyproject.toml
 !Dockerfile
