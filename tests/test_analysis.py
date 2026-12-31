@@ -83,6 +83,7 @@ def logical_rows(path):
             "evidence_observations",
             "classifications",
             "classification_evidence",
+            "classification_review_issues",
             "review_issues",
         ):
             rows[table] = db.execute(f"SELECT * FROM {table} ORDER BY 1,2").fetchall()
@@ -852,15 +853,22 @@ def test_previous_analysis_schema_is_rebuilt_without_migration(tmp_path):
     source = tmp_path / "archive.sqlite3"
     output = tmp_path / "analysis.sqlite3"
     make_legacy_archive(source)
-    rebuild_analysis(source, output)
     with closing(sqlite3.connect(output)) as db:
-        db.execute("PRAGMA user_version=1")
+        db.execute(f"PRAGMA application_id={APPLICATION_ID}")
+        db.execute("PRAGMA user_version=2")
+        db.execute("CREATE TABLE analysis_runs(run_id TEXT PRIMARY KEY)")
+        db.execute(
+            "CREATE TABLE classifications(document_key TEXT NOT NULL, label TEXT NOT NULL)"
+        )
         db.commit()
     stats = rebuild_analysis(source, output)
 
     assert stats["verified_evidence"] == 1
     with closing(connect_read_only(output)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        assert db.execute("PRAGMA user_version").fetchone() == (3,)
+        assert db.execute("SELECT label FROM classifications").fetchone() == (
+            "unknown",
+        )
 
 
 def test_well_formed_but_inconsistent_content_digest_is_corrupt(tmp_path):

@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 
 APPLICATION_ID = 0x4757414E
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE analysis_runs(
@@ -28,6 +29,9 @@ CREATE TABLE documents(
     run_id TEXT NOT NULL REFERENCES analysis_runs(run_id),
     source_archive_id TEXT NOT NULL,
     url TEXT,
+    listing_status TEXT NOT NULL DEFAULT 'unknown' CHECK (listing_status IN (
+        'unknown', 'seed', 'listed', 'no_longer_listed', 'outside_seed_list'
+    )),
     UNIQUE(run_id, url)
 );
 CREATE TABLE evidence(
@@ -55,7 +59,8 @@ CREATE TABLE evidence(
 CREATE TABLE document_versions(
     document_key TEXT NOT NULL REFERENCES documents(document_key),
     content_digest TEXT,
-    evidence_key TEXT PRIMARY KEY REFERENCES evidence(evidence_key)
+    evidence_key TEXT PRIMARY KEY REFERENCES evidence(evidence_key),
+    title TEXT
 );
 CREATE TABLE structural_snapshots(
     document_key TEXT NOT NULL REFERENCES documents(document_key),
@@ -78,17 +83,27 @@ CREATE TABLE evidence_observations(
 );
 CREATE TABLE classifications(
     classification_id INTEGER PRIMARY KEY,
-    document_key TEXT NOT NULL REFERENCES documents(document_key),
+    evidence_key TEXT NOT NULL REFERENCES document_versions(evidence_key),
     label TEXT NOT NULL,
     label_kind TEXT NOT NULL CHECK (label_kind IN ('primary', 'secondary')),
+    rule_id TEXT NOT NULL,
     implementation_version TEXT NOT NULL,
-    UNIQUE(document_key, label, label_kind, implementation_version)
+    UNIQUE(evidence_key, label, label_kind)
 );
+CREATE UNIQUE INDEX one_primary_per_version ON classifications(evidence_key)
+    WHERE label_kind='primary';
 CREATE TABLE classification_evidence(
     classification_id INTEGER NOT NULL REFERENCES classifications(classification_id),
-    evidence_key TEXT NOT NULL REFERENCES evidence(evidence_key),
-    excerpt TEXT,
-    PRIMARY KEY(classification_id, evidence_key)
+    signal_number INTEGER NOT NULL,
+    rule_id TEXT NOT NULL,
+    location TEXT NOT NULL,
+    excerpt TEXT NOT NULL,
+    PRIMARY KEY(classification_id, signal_number)
+);
+CREATE TABLE classification_review_issues(
+    evidence_key TEXT PRIMARY KEY REFERENCES document_versions(evidence_key),
+    issue_type TEXT NOT NULL CHECK (issue_type IN ('unknown', 'ambiguous')),
+    detail TEXT NOT NULL
 );
 CREATE TABLE review_issues(
     issue_key TEXT PRIMARY KEY,
@@ -103,7 +118,7 @@ CREATE TABLE review_issues(
 CREATE INDEX evidence_by_document ON evidence(document_key, kind);
 CREATE INDEX review_issues_by_run ON review_issues(run_id, severity, issue_type);
 PRAGMA application_id = 1196900686;
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 """
 
 

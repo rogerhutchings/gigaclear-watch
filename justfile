@@ -26,6 +26,21 @@ analyse:
 analysis-summary:
     uv run --frozen python -m gigaclear_watch.analysis --summary
 
+# Summarise document classifications
+[positional-arguments]
+classifications *args:
+    uv run --frozen python -m gigaclear_watch.analysis --classifications "$@"
+
+# List or filter classified documents
+[positional-arguments]
+documents *args:
+    uv run --frozen python -m gigaclear_watch.analysis --documents "$@"
+
+# Explain the classification of a URL or content evidence key
+[positional-arguments]
+explain-document +args:
+    uv run --frozen python -m gigaclear_watch.analysis --explain "$@"
+
 # Run the test suite
 test:
     uv run --frozen pytest -q

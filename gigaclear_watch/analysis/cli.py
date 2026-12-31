@@ -5,6 +5,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from .classification import CATEGORIES, LABELS
+from .reporting import classification_report
 from .runner import (
     DEFAULT_ANALYSIS,
     DEFAULT_ARCHIVE,
@@ -23,13 +25,15 @@ def _print_stats(stats):
     print(f"Verified evidence records: {stats['verified_evidence']}")
     print(f"Missing evidence records: {stats['missing_evidence']}")
     print(f"Corrupt evidence records: {stats['corrupt_evidence']}")
-    print(f"Review issues: {stats['review_issues']}")
+    print(f"Review issues: {stats['review_issues']} (evidence integrity)")
+    if "classification_review_issues" in stats:
+        print(f"Classification review issues: {stats['classification_review_issues']}")
     print(f"Processing duration: {stats['processing_ms']} ms")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Inventory and verify archived Gigaclear evidence offline."
+        description="Verify and classify archived Gigaclear documents offline."
     )
     parser.add_argument(
         "--archive", type=Path, default=DEFAULT_ARCHIVE, help="Read-only source archive"
@@ -40,14 +44,58 @@ def main(argv=None):
         default=DEFAULT_ANALYSIS,
         help="Derived analysis database",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--summary", action="store_true", help="Read the existing analysis database"
     )
+    mode.add_argument(
+        "--classifications", action="store_true", help="Summarise classifications"
+    )
+    mode.add_argument(
+        "--documents", action="store_true", help="List the document inventory"
+    )
+    mode.add_argument(
+        "--explain",
+        metavar="URL_OR_EVIDENCE_KEY",
+        help="Show the rationale for a document",
+    )
+    parser.add_argument(
+        "--history", action="store_true", help="Include all retained content versions"
+    )
+    parser.add_argument(
+        "--category", choices=CATEGORIES, help="Filter documents by primary category"
+    )
+    parser.add_argument(
+        "--label", choices=LABELS, help="Filter documents by secondary label"
+    )
+    parser.add_argument(
+        "--review", action="store_true", help="Show documents that require review"
+    )
+    parser.add_argument(
+        "--csv", action="store_true", help="Write the document inventory as CSV"
+    )
     args = parser.parse_args(argv)
+    report = args.classifications or args.documents or args.explain is not None
+    if args.archive != DEFAULT_ARCHIVE and (args.summary or report):
+        parser.error("--archive is only used when running analysis")
+    if args.history and not report:
+        parser.error("--history requires --classifications, --documents or --explain")
+    if (args.category or args.label or args.review or args.csv) and not args.documents:
+        parser.error("--category, --label, --review and --csv require --documents")
     try:
+        if report:
+            classification_report(
+                args.output,
+                summary=args.classifications,
+                history=args.history,
+                category=args.category,
+                label=args.label,
+                review=args.review,
+                explain=args.explain,
+                as_csv=args.csv,
+            )
+            return 0
         if args.summary:
-            if args.archive != DEFAULT_ARCHIVE:
-                parser.error("--archive is only used when running analysis")
             stats = analysis_summary(args.output)
         else:
             stats = rebuild_analysis(args.archive, args.output)

@@ -15,11 +15,17 @@ from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 from .. import parsing
-from ..evidence import EvidenceError, read_content_version, read_structural_snapshot
-from .database import APPLICATION_ID, SCHEMA
+from ..discovery import INDEX, SITEMAP, SOURCES, references
+from ..evidence import (
+    EvidenceError,
+    has_table,
+    read_content_version,
+    read_structural_snapshot,
+)
+from .classification import RULESET_VERSION, classify
+from .database import APPLICATION_ID, SCHEMA, SCHEMA_VERSION
 
-ANALYSIS_SCHEMA_VERSION = 2
-ANALYSIS_IMPLEMENTATION_VERSION = "0.2.0"
+ANALYSIS_IMPLEMENTATION_VERSION = "0.3.1"
 DEFAULT_ARCHIVE = Path("data/archive.sqlite3")
 DEFAULT_ANALYSIS = Path("data/analysis.sqlite3")
 
@@ -181,7 +187,7 @@ def _analysis_run_id(state_sha256: str) -> str:
         "gigaclear-watch/analysis-run/v1",
         "gigaclear-analysis-run",
         state_sha256,
-        str(ANALYSIS_SCHEMA_VERSION),
+        str(SCHEMA_VERSION),
         ANALYSIS_IMPLEMENTATION_VERSION,
     )
 
@@ -301,6 +307,7 @@ def _insert_evidence(
     reader,
     reader_key,
 ):
+    parsed = None
     document_key = _identity_key("gigaclear-watch/document/v1", url)
     raw_identity_fallback = _raw_identity_fallback(
         source_db, kind, reader_key, captured, identity_row_id
@@ -354,9 +361,8 @@ def _insert_evidence(
                 message = None
                 try:
                     if kind == "content_version":
-                        title, content, _, _ = parsing.parse_document(
-                            url, retained.body
-                        )
+                        parsed = parsing.parsed_response(url, retained.body)
+                        title, content, _, _, _ = parsed
                         actual_digest = hashlib.sha256(
                             (title + "\n" + content).encode()
                         ).hexdigest()
@@ -367,15 +373,16 @@ def _insert_evidence(
                                 f"{digest}, got {actual_digest}"
                             )
                     elif fingerprint_version == parsing.STRUCTURAL_VERSION:
-                        actual_fingerprint = parsing.parsed_response(
-                            url, retained.body
-                        )[3]
+                        snapshot_response = parsing.parsed_response(url, retained.body)
+                        actual_fingerprint = snapshot_response[3]
                         if actual_fingerprint != fingerprint:
                             status = "corrupt"
                             message = (
                                 "Structural fingerprint mismatch: expected "
                                 f"{fingerprint}, got {actual_fingerprint}"
                             )
+                        elif url in SOURCES:
+                            parsed = snapshot_response
                 except (ValueError, ElementTree.ParseError) as error:
                     status = "corrupt"
                     message = f"Evidence identity cannot be recomputed: {error}"
@@ -401,9 +408,10 @@ def _insert_evidence(
         ),
     )
     if kind == "content_version":
+        title = parsed[0] if status == "verified" else None
         analysis_db.execute(
-            "INSERT INTO document_versions VALUES(?,?,?)",
-            (document_key, digest, evidence_key),
+            "INSERT INTO document_versions VALUES(?,?,?,?)",
+            (document_key, digest, evidence_key, title),
         )
         observations = source_db.execute(
             """SELECT id,checked FROM checks WHERE url=? AND digest=?
@@ -455,7 +463,135 @@ def _insert_evidence(
             document_key=document_key,
             evidence_key=evidence_key,
         )
-    return document_key, evidence_key, status
+    return evidence_key, status, parsed if status == "verified" else None
+
+
+def _store_classification(db, evidence_key, result):
+    for kind, matches in (
+        ("primary", (result.primary,)),
+        ("secondary", result.secondary),
+    ):
+        for match in matches:
+            cursor = db.execute(
+                """INSERT INTO classifications(
+                    evidence_key,label,label_kind,rule_id,implementation_version
+                ) VALUES(?,?,?,?,?)""",
+                (evidence_key, match.label, kind, match.rule, RULESET_VERSION),
+            )
+            cited = (match, *result.competing) if kind == "primary" else (match,)
+            signals = (
+                (item.rule, signal.location, signal.excerpt)
+                for item in cited
+                for signal in item.signals
+            )
+            db.executemany(
+                "INSERT INTO classification_evidence VALUES(?,?,?,?,?)",
+                ((cursor.lastrowid, n, *signal) for n, signal in enumerate(signals, 1)),
+            )
+    if result.issue:
+        detail = (
+            "Competing primary categories: "
+            + ", ".join(f"{match.label} ({match.rule})" for match in result.competing)
+            if result.competing
+            else "No primary rule matched the verified content version."
+        )
+        db.execute(
+            "INSERT INTO classification_review_issues VALUES(?,?,?)",
+            (evidence_key, result.issue, detail),
+        )
+
+
+def _seed_targets(url, tree):
+    return {target for _, _, target, _ in references(url, tree) if target is not None}
+
+
+def _store_listing_status(db, source_db, seed_versions, seed_snapshots):
+    """Compare verified direct seed lists in the latest collection pass."""
+    db.execute("UPDATE documents SET listing_status='seed' WHERE url IN (?,?)", SOURCES)
+    if "source" not in _table_columns(source_db, "checks"):
+        return
+    checks = source_db.execute(
+        """SELECT id,url,digest,status,checked FROM checks WHERE source='seed'
+            AND url IN (?,?) ORDER BY id DESC LIMIT 2""",
+        SOURCES,
+    ).fetchall()
+    # The collector records the two seeds consecutively, index first.
+    if len(checks) != 2 or [row[1] for row in checks] != [SITEMAP, INDEX]:
+        return
+    if checks[0][0] != checks[1][0] + 1:
+        return
+
+    has_live_links = {
+        "source_url",
+        "depth",
+        "last_live_check_id",
+        "target_url",
+    } <= _table_columns(source_db, "discovery_links")
+    has_structural_checks = has_table(source_db, "structural_checks")
+    current = set()
+    for check_id, url, digest, status, checked in checks:
+        if status not in {"new", "changed", "unchanged"} or digest is None:
+            return
+        version = seed_versions.get((url, digest))
+        snapshot = None
+        if has_structural_checks:
+            snapshot_row = source_db.execute(
+                "SELECT snapshot_id FROM structural_checks WHERE check_id=?",
+                (check_id,),
+            ).fetchone()
+            if snapshot_row is not None:
+                snapshot = seed_snapshots.get((url, snapshot_row[0]))
+                if snapshot is None:
+                    return
+        if version is None and snapshot is None:
+            return
+        live_links = (
+            source_db.execute(
+                """SELECT target_url FROM discovery_links
+                   WHERE source_url=? AND depth=1 AND last_live_check_id=?""",
+                (url, check_id),
+            ).fetchall()
+            if has_live_links
+            else []
+        )
+        if live_links:
+            # These links were saved from the exact response for this check.
+            current.update(target for (target,) in live_links if target is not None)
+        elif snapshot is not None:
+            current.update(snapshot)
+        elif version[0] == checked:
+            current.update(version[1])
+        else:
+            # The seed digest can stay unchanged as eligible links change.
+            return
+
+    historical = set().union(
+        *(targets for _, targets in seed_versions.values()), *seed_snapshots.values()
+    )
+    if has_live_links:
+        historical.update(
+            target
+            for url, digest, target in source_db.execute(
+                """SELECT c.url,c.digest,l.target_url FROM discovery_links l
+                   JOIN checks c ON c.id=l.last_live_check_id AND c.url=l.source_url
+                   WHERE l.source_url IN (?,?) AND l.depth=1 AND l.target_url IS NOT NULL
+                       AND c.source='seed' AND c.status IN ('new','changed','unchanged')
+                       AND c.digest IS NOT NULL""",
+                SOURCES,
+            )
+            if (url, digest) in seed_versions
+        )
+    db.execute(
+        "UPDATE documents SET listing_status='outside_seed_list' WHERE listing_status!='seed'"
+    )
+    for status, urls in (
+        ("listed", current),
+        ("no_longer_listed", historical - current),
+    ):
+        db.executemany(
+            "UPDATE documents SET listing_status=? WHERE url=? AND listing_status!='seed'",
+            ((status, url) for url in sorted(urls)),
+        )
 
 
 def _ensure_existing_output_is_analysis(path: Path) -> None:
@@ -475,11 +611,7 @@ def _ensure_existing_output_is_analysis(path: Path) -> None:
     finally:
         if "db" in locals():
             db.close()
-    if (
-        app_id != APPLICATION_ID
-        or not 1 <= version <= ANALYSIS_SCHEMA_VERSION
-        or not has_runs
-    ):
+    if app_id != APPLICATION_ID or not 1 <= version <= SCHEMA_VERSION or not has_runs:
         raise AnalysisError(
             f"Refusing to overwrite an unrelated database or file: {path}"
         )
@@ -563,7 +695,7 @@ def _write_analysis(source_path: Path, output_path: Path, started_clock: float):
                     run_id,
                     source_archive_id,
                     state_sha256,
-                    ANALYSIS_SCHEMA_VERSION,
+                    SCHEMA_VERSION,
                     ANALYSIS_IMPLEMENTATION_VERSION,
                     started_at,
                     len(source_urls),
@@ -573,13 +705,14 @@ def _write_analysis(source_path: Path, output_path: Path, started_clock: float):
             )
             for url, document_key in documents.items():
                 analysis_db.execute(
-                    "INSERT INTO documents VALUES(?,?,?,?)",
+                    "INSERT INTO documents(document_key,run_id,source_archive_id,url) VALUES(?,?,?,?)",
                     (document_key, run_id, source_archive_id, url),
                 )
             verified_raw_hashes = set()
             verified_count = missing_count = corrupt_count = 0
+            seed_versions = {}
             for source_row_id, url, digest, captured, raw_sha256 in versions:
-                _document_key, _evidence_key, status = _insert_evidence(
+                evidence_key, status, parsed = _insert_evidence(
                     analysis_db,
                     source_db,
                     run_id=run_id,
@@ -596,11 +729,18 @@ def _write_analysis(source_path: Path, output_path: Path, started_clock: float):
                 if status == "verified":
                     verified_count += 1
                     verified_raw_hashes.add(raw_sha256)
+                    title, _, _, _, tree = parsed
+                    _store_classification(
+                        analysis_db, evidence_key, classify(url, title, tree)
+                    )
+                    if url in SOURCES:
+                        seed_versions[url, digest] = captured, _seed_targets(url, tree)
                 elif status == "missing":
                     missing_count += 1
                 else:
                     corrupt_count += 1
             snapshot_evidence_by_id = {}
+            seed_snapshots = {}
             for (
                 url,
                 snapshot_id,
@@ -610,7 +750,7 @@ def _write_analysis(source_path: Path, output_path: Path, started_clock: float):
                 raw_sha256,
                 version_digest,
             ) in snapshots:
-                _document_key, _evidence_key, status = _insert_evidence(
+                evidence_key, status, parsed = _insert_evidence(
                     analysis_db,
                     source_db,
                     run_id=run_id,
@@ -628,14 +768,17 @@ def _write_analysis(source_path: Path, output_path: Path, started_clock: float):
                 if status == "verified":
                     verified_count += 1
                     verified_raw_hashes.add(raw_sha256)
+                    if parsed is not None:
+                        seed_snapshots[url, snapshot_id] = _seed_targets(url, parsed[4])
                 elif status == "missing":
                     missing_count += 1
                 else:
                     corrupt_count += 1
                 snapshot_evidence_by_id[snapshot_id] = (
-                    _evidence_key,
+                    evidence_key,
                     url,
                 )
+            _store_listing_status(analysis_db, source_db, seed_versions, seed_snapshots)
             for observation_id, url, digest in source_db.execute(
                 """
                 SELECT c.id,c.url,c.digest FROM checks c
@@ -804,6 +947,9 @@ def rebuild_analysis(
             "SELECT source_urls,content_versions,structural_snapshots,distinct_response_bodies,verified_evidence,missing_evidence,corrupt_evidence,review_issues,processing_ms FROM analysis_runs WHERE run_id=?",
             (run_id,),
         ).fetchone()
+        classification_issues = db.execute(
+            "SELECT COUNT(*) FROM classification_review_issues"
+        ).fetchone()[0]
     if row is None:
         temporary_path.unlink(missing_ok=True)
         raise AnalysisError("Completed temporary analysis run was not found")
@@ -825,7 +971,11 @@ def rebuild_analysis(
         "review_issues",
         "processing_ms",
     )
-    return {"source_archive_id": source_archive_id, **dict(zip(keys, row, strict=True))}
+    return {
+        "source_archive_id": source_archive_id,
+        **dict(zip(keys, row, strict=True)),
+        "classification_review_issues": classification_issues,
+    }
 
 
 def connect_analysis_read_only(path: Path) -> sqlite3.Connection:
@@ -849,6 +999,11 @@ def analysis_summary(path: Path = DEFAULT_ANALYSIS) -> dict[str, int | str]:
         ).fetchone()
         if row is None:
             raise AnalysisError("Analysis database has no completed run")
+        classification_stats = {}
+        if has_table(db, "classification_review_issues"):
+            classification_stats["classification_review_issues"] = db.execute(
+                "SELECT COUNT(*) FROM classification_review_issues"
+            ).fetchone()[0]
     keys = (
         "source_archive_id",
         "source_state_sha256",
@@ -863,4 +1018,4 @@ def analysis_summary(path: Path = DEFAULT_ANALYSIS) -> dict[str, int | str]:
         "review_issues",
         "processing_ms",
     )
-    return dict(zip(keys, row, strict=True))
+    return {**dict(zip(keys, row, strict=True)), **classification_stats}

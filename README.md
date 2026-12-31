@@ -130,7 +130,7 @@ The reference catalogue follows a replay of the same saved inputs, so unchanged 
 
 ## Offline evidence analysis
 
-The collector remains responsible for discovery and capture. Offline analysis lives in `gigaclear_watch.analysis` and reads the archive through a read-only SQLite connection. It does not make network requests or modify the archive. Analysis is an inventory and verification foundation; it does not classify documents or extract offers, pricing, contract terms, or eligibility.
+The collector discovers and captures documents. Offline analysis verifies retained evidence and classifies document versions through a read-only SQLite connection to the archive.
 
 Run a full analysis rebuild and inspect its summary with:
 
@@ -144,13 +144,15 @@ The defaults are `data/archive.sqlite3` and `data/analysis.sqlite3`. The CLI acc
 The analysis database contains:
 
 - `analysis_runs`: source-state identity, implementation and schema versions, execution time, duration, and inventory metrics.
-- `documents`: source URLs with stable URL-based keys and run/source-state provenance.
-- `document_versions`: each retained URL and content digest.
+- `documents`: source URLs with stable URL-based keys, run provenance and latest seed listing status.
+- `document_versions`: each retained URL and content digest, with a title from the verified response.
 - `structural_snapshots`: each URL, fingerprint version and fingerprint, with the source `version_digest` relationship when present.
 - `evidence`: one reference for every content version or structural snapshot, including raw SHA-256, source capture time, and verification result. Response bodies are not copied.
 - `evidence_observations`: source check IDs and observation times associated with each valid retained evidence record. Each source check ID is paired with its source archive state identity.
-- `classifications` and `classification_evidence`: empty foundations for future labels and cited evidence.
-- `review_issues`: missing or corrupt bodies and observations that refer to absent retained evidence.
+- `classifications`: one primary category and optional secondary labels per verified content evidence key. Each assignment records its rule identifier and ruleset version.
+- `classification_evidence`: source locations and short excerpts for the applied rules and any competing primary rules. These refer to the evidence key through the classification.
+- `classification_review_issues`: unknown or ambiguous classifications scoped to a retained content version.
+- `review_issues`: evidence integrity issues such as missing bodies or invalid observation relationships.
 
 Content-version evidence and structural-snapshot evidence remain separate. A content version points to the original response saved for that digest. A structural snapshot points to its representative response, which can reuse a content-version body or have its own supplemental body. The rebuild inventories those source records independently; it does not make every version/snapshot combination. Reversions remain observations associated with the earlier digest or fingerprint. XML sitemap evidence is inventoried as a content version and is not assigned a structural fingerprint. Archives predating structural snapshots are supported.
 
@@ -169,10 +171,31 @@ The summary metrics mean:
 - **Missing evidence records**: source records whose body is absent.
 - **Corrupt evidence records**: source records whose body cannot be decompressed or does not match its recorded SHA-256, including inconsistent referenced-body metadata.
 - **Review issues**: missing/corrupt evidence, observations that reference missing retained evidence, and structural links with a missing check/snapshot, different check and snapshot URLs, or unsuccessful checks.
+- **Classification review issues**: versions with no matching primary rule or conflicting primary rules at the same precedence.
 - **Processing duration**: time spent reading/verifying source records and populating the derived database, in milliseconds. It excludes final validation and publication, and can differ between otherwise identical runs.
 
-A rebuild writes a temporary SQLite database in the destination directory, enables foreign keys, and checks SQLite integrity and foreign-key integrity before publication. The analysis schema and implementation versions are recorded with every run. The schema version was incremented for the stable-key and scoped-observation contract; old derived databases are rebuilt in full without migration. It atomically replaces only a recognized Gigaclear Watch analysis database. Missing or corrupt evidence and invalid structural-observation relationships are recorded in `review_issues`; invalid evidence-observation associations are omitted while valid evidence remains available. The completed database is published and the command exits with status 2. A complete rebuild exits 0. Invalid sources, unsafe paths, or failed validation exit 1 and preserve the previous analysis database. A valid archive with the required schema and no rows produces an empty analysis database. A missing archive or a database without the archive schema is an error.
+A rebuild writes a temporary SQLite database in the destination directory and checks SQLite integrity and foreign keys before atomically publishing it. Schema version 3 stores classifications by content version. Older recognized analysis databases can be replaced by a full rebuild. If evidence integrity issues occur, the completed database is still published and the rebuild exits 2. Otherwise the rebuild exits 0, including when some classifications need review. Invalid sources, unsafe paths and failed validation exit 1 and preserve the previous analysis database. A valid archive with the required schema and no rows produces an empty analysis database.
 
 The source and output cannot resolve to the same file, including symlink and hard-link aliases. An existing unrelated file or SQLite database is never overwritten. Existing SQLite sidecars on the destination prevent publication so SQLite cannot combine an old sidecar with the replacement. No unique manual corrections belong in this disposable database; future reviewed corrections must be stored separately before they are introduced.
 
-This milestone does not provide classification rules, excerpts selected from documents, manual corrections, pricing or eligibility extraction, or incremental rebuilds. The analysis database can be deleted and recreated from the archive at any time.
+### Document classification
+
+The rebuild applies a versioned set of rules to the verified original response for each retained content version, including XML sitemap evidence. Structural snapshots remain available as representative evidence and do not produce additional document classifications. Missing and corrupt content is shown as uninspected when no verified version is available.
+
+The rules combine the title or a main heading with relevant wording from the page. Links to other terms help identify directories. Terms that govern the service itself, such as supply clauses and references to an order confirmation, distinguish residential contracts from campaign pages. Dedicated schemes outrank general offer formats. An explicitly exclusive or targeted headline supported by substantive offer terms takes precedence over a monthly campaign, even when the headline includes a month. A monthly campaign can contain its own voucher or reactivation sections. Equally ranked primary categories produce an ambiguous review issue and an `unknown` primary category. A version that matches no primary rule also receives `unknown` and a review issue. Explanations cite the stable content evidence key, the ruleset version, rule identifiers, and short excerpts from headings, body text or other relevant locations.
+
+Secondary labels describe material present in a document. They can include examples, conditions for a subsection, or exclusions. For example, July 2026 is a monthly campaign with telephone sales wording in its reactivation section. The switching credit label covers a bill credit tied to an existing broadband contract or a zero-price period tied to that contract's end. Black Friday requires explicit wording. A targeted label describes how the offer is presented. Eligibility restrictions, waiting periods and prices require separate analysis.
+
+```sh
+just classifications
+just documents
+just documents --category monthly_campaign --label reactivation
+just documents --review
+just documents --history
+just documents --csv > classification-inventory.csv
+just explain-document 'https://www.gigaclear.com/residential-terms-conditions/terms-and-conditions-july-2026'
+```
+
+These reports read only the derived database. Use `--output PATH` with any report to read another analysis database. By default, each URL shows the verified content version with the latest successful observation in collector check order. A later observation of an older digest returns that version to the top. A verified capture without a matching observation is a fallback. `--history` includes all retained content versions, including unverified rows, and lets `explain-document` inspect prior versions by URL or by content evidence key. Classification summary counts and category or label filters use the selected versions. The review filter includes classification issues in that selection and evidence integrity issues attached to the URL.
+
+Listing status uses direct references from the latest pair of successful seed checks. The analysis uses live discovery links tied to those exact checks when available. It can also read a verified structural snapshot linked to the check or a verified original response captured by it. Link resolution includes valid HTML base URLs and all approved discovery paths. An older capture can share the latest seed digest even when those links differ. This can leave listing status unknown in legacy archives or after a failed or incomplete seed pass. A formerly listed URL absent from a verified current pair is marked `no_longer_listed`. A page linked only by a campaign can be `outside_seed_list`. Listing status is current to the archive state and applies even when viewing historical versions.
