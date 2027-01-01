@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from .classification import CATEGORIES, LABELS
+from .eligibility_report import eligibility_report
 from .reporting import classification_report
 from .runner import (
     DEFAULT_ANALYSIS,
@@ -59,6 +60,21 @@ def main(argv=None):
         metavar="URL_OR_EVIDENCE_KEY",
         help="Show the rationale for a document",
     )
+    mode.add_argument(
+        "--eligibility",
+        action="store_true",
+        help="Summarise eligibility in the source archive",
+    )
+    mode.add_argument(
+        "--explain-eligibility",
+        metavar="URL_OR_EVIDENCE_KEY",
+        help="Explain eligibility and scope for an archived document",
+    )
+    mode.add_argument(
+        "--eligibility-json",
+        action="store_true",
+        help="Export the full eligibility inventory as JSON",
+    )
     parser.add_argument(
         "--history", action="store_true", help="Include all retained content versions"
     )
@@ -77,12 +93,23 @@ def main(argv=None):
     args = parser.parse_args(argv)
     report = args.classifications or args.documents or args.explain is not None
     if args.archive != DEFAULT_ARCHIVE and (args.summary or report):
-        parser.error("--archive is only used when running analysis")
+        parser.error("--archive applies to rebuilds and eligibility reports")
     if args.history and not report:
         parser.error("--history requires --classifications, --documents or --explain")
     if (args.category or args.label or args.review or args.csv) and not args.documents:
         parser.error("--category, --label, --review and --csv require --documents")
     try:
+        if (
+            args.eligibility
+            or args.eligibility_json
+            or args.explain_eligibility is not None
+        ):
+            eligibility_report(
+                args.archive,
+                export=args.eligibility_json,
+                explain=args.explain_eligibility,
+            )
+            return 0
         if report:
             classification_report(
                 args.output,

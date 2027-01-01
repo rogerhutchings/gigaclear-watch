@@ -41,6 +41,26 @@ documents *args:
 explain-document +args:
     uv run --frozen python -m gigaclear_watch.analysis --explain "$@"
 
+# Check reviewed document classifications against a local archive
+[positional-arguments]
+classification-regression +args:
+    uv run --frozen python -m scripts.classification_regression "$@"
+
+# Summarise eligibility coverage and review issues from a read-only archive
+[positional-arguments]
+eligibility *args:
+    uv run --frozen python -m gigaclear_watch.analysis --eligibility "$@"
+
+# Explain scoped eligibility for a URL or evidence key
+[positional-arguments]
+explain-eligibility +args:
+    uv run --frozen python -m gigaclear_watch.analysis --explain-eligibility "$@"
+
+# Export the complete eligibility inventory as JSON
+[positional-arguments]
+eligibility-json *args:
+    uv run --frozen python -m gigaclear_watch.analysis --eligibility-json "$@"
+
 # Run the test suite
 test:
     uv run --frozen pytest -q

@@ -199,3 +199,83 @@ just explain-document 'https://www.gigaclear.com/residential-terms-conditions/te
 These reports read only the derived database. Use `--output PATH` with any report to read another analysis database. By default, each URL shows the verified content version with the latest successful observation in collector check order. A later observation of an older digest returns that version to the top. A verified capture without a matching observation is a fallback. `--history` includes all retained content versions, including unverified rows, and lets `explain-document` inspect prior versions by URL or by content evidence key. Classification summary counts and category or label filters use the selected versions. The review filter includes classification issues in that selection and evidence integrity issues attached to the URL.
 
 Listing status uses direct references from the latest pair of successful seed checks. The analysis uses live discovery links tied to those exact checks when available. It can also read a verified structural snapshot linked to the check or a verified original response captured by it. Link resolution includes valid HTML base URLs and all approved discovery paths. An older capture can share the latest seed digest even when those links differ. This can leave listing status unknown in legacy archives or after a failed or incomplete seed pass. A formerly listed URL absent from a verified current pair is marked `no_longer_listed`. A page linked only by a campaign can be `outside_seed_list`. Listing status is current to the archive state and applies even when viewing historical versions.
+
+### Reviewed classification regression dataset
+
+[The reviewed fixture](tests/fixtures/reviewed_classifications.csv) records the primary category for each of the 78 content versions reviewed under ruleset 1.1.0. The key is the canonical URL plus the normalized content digest. Required and forbidden labels are space-separated lists of selected, independently reviewed expectations. A blank list leaves those labels unconstrained. The baseline ruleset records when the expectation was reviewed and may differ from the version under test.
+
+```sh
+just classification-regression data/archive.sqlite3
+just classification-regression ~/Backups/gigaclear-watch/gc-04d-2026-12-30.sqlite3 --strict
+```
+
+The command reads the supplied archive in read-only mode and runs the current analysis into a temporary database. It compares every retained content version with its exact fixture key, including historical versions. An absent, corrupt or missing body is reported as unavailable. Other retained versions are listed as unreviewed, including newer versions of known URLs. They do not affect the result for a reviewed version.
+
+Exit status 0 means the covered expectations passed. Older archives can pass with partial coverage. Exit status 1 means a primary classification or reviewed label regressed. Exit status 2 means the command could not run, no reviewed evidence was verifiable, or `--strict` found incomplete fixture coverage. Unreviewed versions are informational in either mode. The ordinary test suite validates the fixture and exercises the command with synthetic archives.
+
+To amend the fixture, locate the exact URL and digest in `just documents --history --csv` and inspect the archived evidence and rationale for that version. Review the expected primary category and any specific label requirements. Add or edit the corresponding CSV row, recording the reviewed ruleset and any rationale in `review_notes`. A newly reviewed digest gets its own row, preserving earlier reviewed versions of that URL. Check the fixture diff and rerun the regression command against an archive containing the reviewed evidence. Expectations are maintained manually.
+
+### Eligibility extraction
+
+These commands read the retained responses in `data/archive.sqlite3` directly. They
+use the analysis package's verified evidence readers and do not require a derived
+analysis database. Use `--archive PATH` to select a backup. Each report includes
+all retained versions.
+
+```sh
+just eligibility
+just eligibility --archive ~/Backups/gigaclear-watch/gc-04d-2026-12-30.sqlite3
+just explain-eligibility https://www.gigaclear.com/residential-terms-conditions/terms-and-conditions-july-2026
+just eligibility-json --archive data/archive.sqlite3 > eligibility.json
+```
+
+The explanation also accepts a document key, response ID, content evidence key
+or structural evidence key. Each result includes the response outcome, capture
+timestamps, document and offer scopes, conditions, dated evidence and review issues. The same raw body for one canonical URL is extracted once.
+All of its verified evidence identities are attached. Supplemental structural
+bodies with different bytes are inspected in their own right. A completed result
+can have zero conditions. Non-substantive navigation or discovery, unsupported
+structures, and unavailable evidence have separate outcomes.
+
+The JSON separates eligibility `conditions` from related `timings`, such as
+switching proof and reward claim deadlines. Conditions show `explicit`,
+`inherited`, `unspecified`, or `ambiguous` state. A null waiting value means
+the evidence does not establish a determinable interval. An inherited condition
+links to the shared clause. An ambiguous condition can point to a candidate
+without taking on its value. Campaign dates carry their scope, precision and
+basis independently of capture and observation times. Clock expressions from
+the terms are preserved, including their stated time zone and any incomplete
+time such as “5 o’clock.” Month headings stay at month precision.
+
+Occurrence IDs use the canonical URL and verified raw body identity, anchored
+block and scoped condition. This preserves identity if a backup retains another
+evidence alias for the same body. The checks and structural snapshot IDs identify
+source observations within that archive. Semantic keys compare normalized
+condition values independently of punctuation, capture and campaign.
+
+The JSON records each source check once in top-level `observations`.
+`content_digest` and `content_evidence_key` identify digest-level evidence.
+A usable structural link identifies its snapshot and selects a `response_id`
+with `response_basis: "representative_snapshot_body"`. The raw body belongs to
+the snapshot's retained capture. Multiple checks can share that structure
+without preserving the exact HTTP response from each check. A content-only
+check retains its digest and has `structure_status: "not_recorded"` and a null
+`response_id`. A failed check retains its check status and has no response
+attribution. Invalid links, unverified snapshot bodies and unsupported
+fingerprints have distinct structure statuses. `observation_issues` records
+invalid links and missing or unverified evidence.
+
+The extractor recognizes the clause and heading patterns in the reviewed GC-05a
+evidence. A waiting value requires the complete supported definition.
+Negations, alternative routes, additional qualifications and detected
+cross-block continuations produce cited review issues when the operative
+definition cannot be interpreted safely. The extractor handles the reviewed
+clause families and flags unfamiliar definition wording recognized by its
+candidate patterns. It does not resolve arbitrary legal cross-references or
+determine eligibility for a person.
+The checked-in [eligibility fixtures](tests/fixtures/reviewed_eligibility.json)
+contain reviewed archive excerpts with their source URL and digest. Synthetic
+tests cover changes in wording and structure. To verify a full archive, run the
+JSON export and compare the explicit definition occurrences with the reviewed
+source. The GC-05a backup contains 22 across 20 content versions in one semantic
+group.

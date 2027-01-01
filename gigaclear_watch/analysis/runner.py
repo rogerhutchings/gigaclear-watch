@@ -24,6 +24,7 @@ from ..evidence import (
 )
 from .classification import RULESET_VERSION, classify
 from .database import APPLICATION_ID, SCHEMA, SCHEMA_VERSION
+from .observations import structural_links
 
 ANALYSIS_IMPLEMENTATION_VERSION = "0.3.1"
 DEFAULT_ARCHIVE = Path("data/archive.sqlite3")
@@ -289,18 +290,14 @@ def _add_issue(
     )
 
 
-def _insert_evidence(
-    analysis_db,
+def _prepare_evidence(
     source_db,
     *,
-    run_id,
-    source_archive_id,
     url,
     kind,
     digest=None,
     fingerprint_version=None,
     fingerprint=None,
-    version_digest=None,
     captured=None,
     raw_sha256=None,
     identity_row_id=None,
@@ -308,7 +305,6 @@ def _insert_evidence(
     reader_key,
 ):
     parsed = None
-    document_key = _identity_key("gigaclear-watch/document/v1", url)
     raw_identity_fallback = _raw_identity_fallback(
         source_db, kind, reader_key, captured, identity_row_id
     )
@@ -381,11 +377,46 @@ def _insert_evidence(
                                 "Structural fingerprint mismatch: expected "
                                 f"{fingerprint}, got {actual_fingerprint}"
                             )
-                        elif url in SOURCES:
+                        else:
                             parsed = snapshot_response
                 except (ValueError, ElementTree.ParseError) as error:
                     status = "corrupt"
                     message = f"Evidence identity cannot be recomputed: {error}"
+    return evidence_key, status, message, parsed
+
+
+def _insert_evidence(
+    analysis_db,
+    source_db,
+    *,
+    run_id,
+    source_archive_id,
+    url,
+    kind,
+    digest=None,
+    fingerprint_version=None,
+    fingerprint=None,
+    version_digest=None,
+    captured=None,
+    raw_sha256=None,
+    identity_row_id=None,
+    reader,
+    reader_key,
+):
+    evidence_key, status, message, parsed = _prepare_evidence(
+        source_db,
+        url=url,
+        kind=kind,
+        digest=digest,
+        fingerprint_version=fingerprint_version,
+        fingerprint=fingerprint,
+        captured=captured,
+        raw_sha256=raw_sha256,
+        identity_row_id=identity_row_id,
+        reader=reader,
+        reader_key=reader_key,
+    )
+    document_key = _identity_key("gigaclear-watch/document/v1", url)
     analysis_db.execute(
         """
         INSERT INTO evidence(
@@ -768,7 +799,7 @@ def _write_analysis(source_path: Path, output_path: Path, started_clock: float):
                 if status == "verified":
                     verified_count += 1
                     verified_raw_hashes.add(raw_sha256)
-                    if parsed is not None:
+                    if parsed is not None and url in SOURCES:
                         seed_snapshots[url, snapshot_id] = _seed_targets(url, parsed[4])
                 elif status == "missing":
                     missing_count += 1
@@ -795,77 +826,20 @@ def _write_analysis(source_path: Path, output_path: Path, started_clock: float):
                     source_observation_id=observation_id,
                 )
             if has_snapshots:
-                for (
-                    observation_id,
-                    snapshot_id,
-                    check_id,
-                    check_url,
-                    check_status,
-                    check_digest,
-                    retained_snapshot_id,
-                    snapshot_url,
-                ) in source_db.execute(
-                    """
-                    SELECT sc.check_id,sc.snapshot_id,c.id,c.url,c.status,c.digest,
-                        s.id,s.url FROM structural_checks sc
-                    LEFT JOIN checks c ON c.id=sc.check_id
-                    LEFT JOIN structural_snapshots s ON s.id=sc.snapshot_id
-                    ORDER BY sc.check_id,sc.snapshot_id
-                    """
-                ):
-                    snapshot_evidence = snapshot_evidence_by_id.get(snapshot_id)
-                    if check_id is None:
+                for link in structural_links(source_db):
+                    snapshot_evidence = snapshot_evidence_by_id.get(link.snapshot_id)
+                    for code, detail in link.problems():
+                        url = link.check_url if link.check_exists else link.snapshot_url
                         _add_issue(
                             analysis_db,
                             run_id,
-                            "structural_observation_missing_check",
-                            f"Structural observation {observation_id} has no source check.",
-                            document_key=documents.get(snapshot_url),
+                            code,
+                            detail,
+                            document_key=documents.get(url),
                             evidence_key=snapshot_evidence[0]
                             if snapshot_evidence
                             else None,
-                            source_observation_id=observation_id,
-                        )
-                    if retained_snapshot_id is None:
-                        _add_issue(
-                            analysis_db,
-                            run_id,
-                            "structural_observation_missing_snapshot",
-                            f"Structural observation {observation_id} references missing snapshot {snapshot_id}.",
-                            document_key=documents.get(check_url),
-                            source_observation_id=observation_id,
-                        )
-                    if check_id is None or retained_snapshot_id is None:
-                        continue
-                    if (
-                        not isinstance(check_url, str)
-                        or not check_url
-                        or check_url != snapshot_url
-                    ):
-                        _add_issue(
-                            analysis_db,
-                            run_id,
-                            "structural_observation_url_mismatch",
-                            f"Structural observation {observation_id} links check URL {check_url!r} to snapshot URL {snapshot_url!r}.",
-                            document_key=documents.get(check_url),
-                            evidence_key=snapshot_evidence[0]
-                            if snapshot_evidence
-                            else None,
-                            source_observation_id=observation_id,
-                        )
-                    if check_status not in {"new", "changed", "unchanged"} or (
-                        check_digest is None
-                    ):
-                        _add_issue(
-                            analysis_db,
-                            run_id,
-                            "structural_observation_unsuccessful_check",
-                            f"Structural observation {observation_id} is linked to unsuccessful check status {check_status!r}.",
-                            document_key=documents.get(check_url),
-                            evidence_key=snapshot_evidence[0]
-                            if snapshot_evidence
-                            else None,
-                            source_observation_id=observation_id,
+                            source_observation_id=link.check_id,
                         )
             issue_count = analysis_db.execute(
                 "SELECT COUNT(*) FROM review_issues WHERE run_id=?", (run_id,)
