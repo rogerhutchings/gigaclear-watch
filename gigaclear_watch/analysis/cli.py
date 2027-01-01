@@ -6,7 +6,11 @@ import sys
 from pathlib import Path
 
 from .classification import CATEGORIES, LABELS
+from .eligibility_change_report import change_report
+from .eligibility_changes import CHANGE_CATEGORIES, ChangeFilters
+from .eligibility_history_report import history_report
 from .eligibility_report import eligibility_report
+from .eligibility_timeline import OFFER_TYPES, WAIT_STATES, TimelineFilters
 from .reporting import classification_report
 from .runner import (
     DEFAULT_ANALYSIS,
@@ -75,6 +79,86 @@ def main(argv=None):
         action="store_true",
         help="Export the full eligibility inventory as JSON",
     )
+    for flag, value, help_text in (
+        (
+            "--eligibility-timeline",
+            "timeline",
+            "Show the historical eligibility timeline",
+        ),
+        (
+            "--eligibility-insights",
+            "insights",
+            "Summarise historical eligibility evidence",
+        ),
+        (
+            "--reactivation-history",
+            "reactivation",
+            "Show property reactivation history",
+        ),
+        (
+            "--eligibility-timeline-json",
+            "json",
+            "Export the historical timeline as JSON",
+        ),
+    ):
+        mode.add_argument(
+            flag, dest="timeline", action="store_const", const=value, help=help_text
+        )
+    for flag, value, help_text in (
+        ("--eligibility-changes", "history", "Show archived eligibility comparisons"),
+        (
+            "--eligibility-change-summary",
+            "summary",
+            "Summarise eligibility comparisons",
+        ),
+        (
+            "--eligibility-changes-json",
+            "json",
+            "Export eligibility comparisons as JSON",
+        ),
+    ):
+        mode.add_argument(
+            flag,
+            dest="eligibility_changes",
+            action="store_const",
+            const=value,
+            help=help_text,
+        )
+    parser.add_argument(
+        "--from",
+        dest="date_from",
+        metavar="DATE",
+        help="Campaign or observed date range start (YYYY, YYYY-MM or YYYY-MM-DD)",
+    )
+    parser.add_argument(
+        "--to",
+        dest="date_to",
+        metavar="DATE",
+        help="Campaign or observed date range end (YYYY, YYYY-MM or YYYY-MM-DD)",
+    )
+    parser.add_argument(
+        "--condition-state",
+        choices=WAIT_STATES,
+        help="Filter by scope disconnection-wait state",
+    )
+    parser.add_argument(
+        "--offer-type",
+        choices=sorted(OFFER_TYPES),
+        help="Filter the history by offer type",
+    )
+    parser.add_argument(
+        "--url", help="Filter eligibility changes by exact canonical URL"
+    )
+    parser.add_argument(
+        "--change-category",
+        choices=CHANGE_CATEGORIES,
+        help="Filter eligibility change records",
+    )
+    parser.add_argument(
+        "--review-status",
+        choices=("required", "clear"),
+        help="Filter changes by review status",
+    )
     parser.add_argument(
         "--history", action="store_true", help="Include all retained content versions"
     )
@@ -98,7 +182,38 @@ def main(argv=None):
         parser.error("--history requires --classifications, --documents or --explain")
     if (args.category or args.label or args.review or args.csv) and not args.documents:
         parser.error("--category, --label, --review and --csv require --documents")
+    if (args.condition_state or args.offer_type) and not args.timeline:
+        parser.error(
+            "--condition-state and --offer-type require an eligibility timeline report"
+        )
+    if (
+        any((args.url, args.change_category, args.review_status))
+        and not args.eligibility_changes
+    ):
+        parser.error(
+            "--url, --change-category and --review-status require an eligibility change report"
+        )
+    if (args.date_from or args.date_to) and not (
+        args.timeline or args.eligibility_changes
+    ):
+        parser.error("--from and --to require a historical eligibility report")
     try:
+        if args.eligibility_changes:
+            filters = ChangeFilters(
+                args.url,
+                args.date_from,
+                args.date_to,
+                args.change_category,
+                args.review_status,
+            )
+            change_report(args.archive, filters, args.eligibility_changes)
+            return 0
+        if args.timeline:
+            filters = TimelineFilters(
+                args.date_from, args.date_to, args.condition_state, args.offer_type
+            )
+            history_report(args.archive, filters, args.timeline)
+            return 0
         if (
             args.eligibility
             or args.eligibility_json

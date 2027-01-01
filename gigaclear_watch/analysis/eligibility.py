@@ -10,7 +10,7 @@ from . import eligibility_rules as rules
 from .eligibility_dates import body_dates, heading_dates
 from .runner import _identity_key
 
-EXTRACTOR_VERSION = "1.1.0"
+EXTRACTOR_VERSION = "1.2.0"
 HEADINGS = {f"h{rank}" for rank in range(1, 7)}
 BLOCKS = STRUCTURAL_TAGS | {"div"}
 IGNORE = {"script", "style", "template", "noscript", "nav", "footer"}
@@ -232,11 +232,26 @@ class _Extraction:
         for span, values in dates:
             citation = self.cite(block, span)
             scope.dates.append({**values, "citation": citation})
-            if values.get("start_time_precision") == "ambiguous_hour":
+            if "ambiguous_hour" in (
+                values.get("start_time_precision"),
+                values.get("end_time_precision"),
+            ):
                 self.issue(
                     scope,
                     "unclear_campaign_clock_time",
-                    "The stated start hour has no AM/PM or 24-hour clock equivalent.",
+                    "A stated boundary hour has no AM/PM or 24-hour clock equivalent.",
+                    citation,
+                )
+            if (
+                values["kind"] == "campaign_window"
+                and values["start"]
+                and values["end"]
+                and values["start"] > values["end"]
+            ):
+                self.issue(
+                    scope,
+                    "inconsistent_campaign_window",
+                    "The stated end precedes the stated start.",
                     citation,
                 )
 
@@ -837,7 +852,7 @@ def extract_eligibility(tree, *, body_key, evidence_key, title, category):
         periods = list(heading_dates(title, edition=edition, basis="title"))
         header = title_block
     extraction.add_dates(campaign, header, periods)
-    year_hint = int(periods[0][1]["start"][:4]) if periods else None
+    date_hint = periods[0][1]["start"] if periods and not edition else None
 
     section = campaign
     role = "applicant"
@@ -976,7 +991,7 @@ def extract_eligibility(tree, *, body_key, evidence_key, title, category):
             or "property reactivation offer" in heading.text.lower(),
         )
         _timing(extraction, scope, block)
-        extraction.add_dates(scope, block, body_dates(text, year_hint))
+        extraction.add_dates(scope, block, body_dates(text, date_hint))
         if edition and re.fullmatch(r"[A-Za-z]+ 20\d{2}", text):
             extraction.add_dates(
                 scope,

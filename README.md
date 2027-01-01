@@ -279,3 +279,146 @@ tests cover changes in wording and structure. To verify a full archive, run the
 JSON export and compare the explicit definition occurrences with the reviewed
 source. The GC-05a backup contains 22 across 20 content versions in one semantic
 group.
+
+### Historical eligibility reports
+
+The history commands run against the source archive in read-only mode. They use
+the same verified responses and check inventory as `just eligibility`. They
+accept `--archive PATH` and default to `data/archive.sqlite3`.
+
+```sh
+just eligibility-timeline
+just eligibility-insights --archive ~/Backups/gigaclear-watch/gc-04d-2026-12-30.sqlite3
+just reactivation-history --from 2025-12 --to 2027-01
+just eligibility-timeline-json --offer-type voucher --condition-state inherited > timeline.json
+```
+
+The corresponding analysis CLI options are `--eligibility-timeline`,
+`--eligibility-insights`, `--reactivation-history`, and
+`--eligibility-timeline-json`. All four support `--from` and `--to` with
+`YYYY`, `YYYY-MM` or `YYYY-MM-DD`, `--offer-type`, and `--condition-state`.
+The state filter applies to the disconnection wait for the scope. Use
+`explicit`, `inherited`, `unspecified`, `ambiguous`, or `not_assessed`.
+The last state identifies scopes with no extracted disconnection condition to
+summarise. An unspecified interval has no numeric value. A scope with
+conflicting definitions is ambiguous even when each clause can be read on its
+own. Reactivation can be selected as an offer type, including a voucher tier
+that requires reactivation.
+
+The timeline keeps three independent calendars.
+
+- Offer scope entries are ordered by period evidence. A dated clause takes
+  precedence over a month in the heading. If a section or tier has no period of
+  its own, it can appear in the dating context of its parent or campaign. This
+  context describes where the wording was found. It does not establish the
+  section's applicability throughout the period. Missing years, month precision,
+  clock wording, inferred components, and boundary wording are retained.
+- Document editions, deadlines, cutoffs, events and relevant non-campaign
+  terms appear separately with their own citations.
+- Archive captures come from retained evidence and are ordered by capture
+  timestamp. Subsequent checks appear in source check-ID order. A verified
+  structural check links to a representative snapshot body. Digest-only checks
+  do not select a response or apply that response's offer scopes to the check.
+  XML sitemap checks have no applicable HTML comparison.
+
+Date filters use calendar overlap at the recorded precision. A month can match
+any day within that month. A single dated boundary can match the boundary's
+calendar interval. It does not create an open-ended range. Unresolved or undated
+items appear in unfiltered history. Capture and check coverage uses the whole
+source archive. The reactivation report shows detailed provenance for the
+relevant URLs.
+
+A campaign record groups all retained versions of a canonical campaign URL.
+An offer scope tracks a heading or tier within a document. The history matches
+the campaign root across versions and matches child scopes by their labelled
+path and occurrence within that path. A renamed or moved scope may have a
+different history key. Separate URLs and overlapping labels can refer to
+related offers, so the reported campaign denominator measures archive records.
+Each explicit definition is counted at its location in a retained response.
+Repeated clauses remain visible, equivalent wording shares a semantic group,
+and inherited conditions carry the source clause ID.
+
+The JSON export keeps `offer_scopes`, `dated_terms`, `captures`, and
+`observations` as separate collections. It includes the archive fingerprint,
+applied filters, evidence keys, response IDs, original clause excerpts,
+block locations, and review issues. Use an evidence key or response ID with
+`just explain-eligibility --archive PATH KEY` to retrieve the archived
+extraction and all its evidence aliases.
+
+The earliest dated example concerns the retained terms and their stated
+campaign dates. The archive does not establish when the wording first appeared
+on the website, whether it applied throughout the campaign, or when Gigaclear
+adopted any company-wide policy. The history inherits the extractor's coverage
+of recognised clause families and cannot recover discarded response bodies.
+
+### Historical eligibility change detection
+
+Run the change reports against a local archive. They read the source SQLite
+database in read-only mode and derive the report in memory.
+
+```sh
+just eligibility-change-summary --archive ~/Backups/gigaclear-watch/gc-04d-2026-12-30.sqlite3
+just eligibility-changes --url https://www.gigaclear.com/residential-terms-conditions/terms-and-conditions-july-2026
+just eligibility-changes-json --from 2026-12-27 --to 2026-12 --change-category semantic_change > changes.json
+```
+
+The analysis CLI options are `--eligibility-changes`,
+`--eligibility-change-summary` and `--eligibility-changes-json`. All three
+accept `--archive PATH`, `--url` for an exact canonical URL, `--from` and
+`--to` for UTC observation dates, `--change-category`, and
+`--review-status required|clear`. Date filters accept `YYYY`, `YYYY-MM`,
+or `YYYY-MM-DD`. The filters select records by the later check after the
+full archive has been compared. A filtered record keeps its preceding
+observation, cited evidence and intervening gaps.
+
+Each URL has its own sequence in source check-ID order. The first verified,
+interpreted structural observation establishes a baseline. A subsequent
+observation can repeat the representative response or select another one.
+The report tracks returns to a previously observed representative response
+and returns to a determinate interpretation on that URL. The JSON identifies
+the earlier observation in either case. A repeated observation after a gap
+establishes equivalence at the two endpoints. The intervening history
+remains unknown.
+
+Digest-only checks, failed checks, invalid links and unverified responses
+are gaps in the comparable HTML sequence. XML sitemap checks have no
+applicable HTML comparison. A comparison across gaps lists the intervening
+source check references in order. Where timestamps support it, the interval
+runs after the last comparable check through the next comparable check.
+The interval describes observed wording. It supplies no exact publication
+or effective campaign date. If the source clock reverses or the timestamps
+are incomplete, the report retains check order and flags the interval for
+review.
+
+Categories can overlap. `semantic_change` identifies a difference in
+determinate values in comparable scopes. `statement_change` includes
+changes in state, provenance of inheritance, and conditions newly stated or
+no longer stated. The latter records a difference in retained evidence. The
+underlying commercial restriction can remain unresolved. `scope_change`
+records differences in extracted scope, including when the same clause
+appears under a different heading or moves to the campaign root.
+`non_semantic_change` records a different representative response with
+equivalent extracted eligibility. Clause edits and duplicate counts remain
+available in the change details. `uncertainty` marks evidence gaps,
+ambiguous correspondence or unresolved interpretation. A record can also
+be tagged `reversion` while retaining its other categories.
+
+Scope matching starts with unique historical keys and exact labels under
+matched parents. Repeated, moved or renamed sections need corroborating,
+uniquely shared clauses. Generic waiting or audience wording alone is
+insufficient to establish a rename. Where the correspondence remains
+ambiguous, the report cites the scopes for review and leaves their conditions
+unpaired. A partially parsed replacement remains ambiguous. Changes are
+limited to conditions the eligibility extractor recognises, and a change in
+markup can affect its scope interpretation.
+
+The JSON includes the whole-archive and selected-record summaries,
+observation and response references, stable event and delta IDs, field
+differences, clause occurrences, and evidence keys. IDs are independent of
+unrelated observations appended to the archive. Use an evidence key with
+`just explain-eligibility --archive PATH KEY` to inspect the retained terms.
+
+The eligibility insights report separates exact, locally stated starts
+from possible earlier or tied candidates based on inference, month precision
+or parent campaign context. It lists contradictory ranges as excluded
+evidence and retains their original citations.

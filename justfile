@@ -61,6 +61,41 @@ explain-eligibility +args:
 eligibility-json *args:
     uv run --frozen python -m gigaclear_watch.analysis --eligibility-json "$@"
 
+# Show campaign periods, dated terms, captures and observations
+[positional-arguments]
+eligibility-timeline *args:
+    uv run --frozen python -m gigaclear_watch.analysis --eligibility-timeline "$@"
+
+# Summarise disconnection definitions and historical offer conditions
+[positional-arguments]
+eligibility-insights *args:
+    uv run --frozen python -m gigaclear_watch.analysis --eligibility-insights "$@"
+
+# Show dedicated and embedded property reactivation offers
+[positional-arguments]
+reactivation-history *args:
+    uv run --frozen python -m gigaclear_watch.analysis --reactivation-history "$@"
+
+# Export the historical eligibility timeline as JSON
+[positional-arguments]
+eligibility-timeline-json *args:
+    uv run --frozen python -m gigaclear_watch.analysis --eligibility-timeline-json "$@"
+
+# Show successive archived eligibility observations and comparisons
+[positional-arguments]
+eligibility-changes *args:
+    uv run --frozen python -m gigaclear_watch.analysis --eligibility-changes "$@"
+
+# Summarise historical eligibility changes and observation gaps
+[positional-arguments]
+eligibility-change-summary *args:
+    uv run --frozen python -m gigaclear_watch.analysis --eligibility-change-summary "$@"
+
+# Export eligibility change records as JSON
+[positional-arguments]
+eligibility-changes-json *args:
+    uv run --frozen python -m gigaclear_watch.analysis --eligibility-changes-json "$@"
+
 # Run the test suite
 test:
     uv run --frozen pytest -q
